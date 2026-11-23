@@ -1,0 +1,13 @@
+{
+  "name": "DataVisual",
+  "short_name": "DataVisual",
+  "description": "Design database schemas on a canvas and get versioned migration files. Never touches a live database.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

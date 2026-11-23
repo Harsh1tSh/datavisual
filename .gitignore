@@ -1,0 +1,5 @@
+node_modules/
+*.log
+.DS_Store
+tests/e2e/.fixture/
+tests/e2e/.shots/

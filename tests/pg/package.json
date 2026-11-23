@@ -1,0 +1,9 @@
+{
+  "name": "datavisual-test-engines",
+  "private": true,
+  "description": "Dev-only: a real Postgres (WASM) used by tests to run generated migrations. Never shipped.",
+  "type": "module",
+  "dependencies": {
+    "@electric-sql/pglite": "^0.5.17"
+  }
+}

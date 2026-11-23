@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Everything comes from this site and nothing is sent anywhere: no inline or outside
+       scripts, no connections to other sites, no plugins, no forms. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>DataVisual</title>
+  <meta name="description" content="Design database schemas on a canvas and get versioned migration files for Supabase, Postgres, MySQL and SQLite. Never touches a live database.">
+  <meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f5f1" media="(prefers-color-scheme: light)">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/geist-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="fonts/fonts.css">
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/app.css">
+  <link rel="stylesheet" href="styles/panels.css">
+  <script src="src/boot.js"></script>
+</head>
+<body>
+  <div id="app" aria-live="polite"></div>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <noscript><p class="noscript">DataVisual needs JavaScript to run.</p></noscript>
+  <script type="module" src="src/ui/app.js"></script>
+</body>
+</html>
