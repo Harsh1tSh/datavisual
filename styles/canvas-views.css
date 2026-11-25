@@ -1,0 +1,75 @@
+/* Canvas: levels of detail, focus on a table's links, clearer lines, change highlights,
+   and the details panel's close / reopen buttons. Loaded after app.css. */
+
+/* ---- lines: easier to follow ------------------------------------------------------ */
+:root { --edge: #66707a; }
+:root[data-theme="light"] { --edge: #8a94a3; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --edge: #8a94a3; } }
+.edge path.line { stroke-width: 1.75; }
+.edge.hot path.line { stroke-width: 2.5; }
+.edge.sel path.line { stroke-width: 3; }
+.edge .lbl.many rect { fill: var(--surface-2); stroke: var(--edge); }
+.edge .lbl.many .card-lbl { fill: var(--text); }
+.edge.hot .lbl.many rect { fill: var(--accent-soft); stroke: var(--accent); }
+.edge:hover:not(.dim) path.line { stroke: var(--accent); }
+
+/* ---- focus: a selected table shows only what it links to --------------------------- */
+.canvas.isolating .card.dim { opacity: 0.1; }
+.canvas.isolating .card.dim:hover { opacity: 0.55; }
+.canvas.isolating .edge.dim { opacity: 0.04; pointer-events: none; }
+.card, .edge { transition: opacity 140ms var(--ease); }
+.top-row {
+  position: absolute; top: 16px; left: 16px; right: 16px; z-index: 4; pointer-events: none;
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px;
+}
+.top-row > * { pointer-events: auto; }
+.focus-bar {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 4px 4px 4px 12px; border-radius: 12px; background: var(--surface-2);
+  border: 1px solid var(--line-strong); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28); font-size: 12px;
+}
+.focus-bar[hidden] { display: none; }
+.focus-bar .fb-name { font: 600 12.5px var(--mono); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.focus-bar .faint { white-space: nowrap; }
+.focus-bar .btn.on { color: var(--accent-strong); background: var(--accent-soft); }
+.focus-bar .btn svg { width: 14px; height: 14px; }
+
+/* ---- level of detail switch ------------------------------------------------------- */
+.float.view-ctl { position: static; align-items: center; gap: 6px; }
+.seg { display: inline-flex; gap: 2px; }
+.seg button { height: 28px; padding: 0 11px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font: 500 12px var(--font); cursor: pointer; }
+.seg button:hover { background: var(--surface-3); color: var(--text); }
+.seg button.on { background: var(--accent-soft); color: var(--accent-strong); }
+.view-ctl .schema-pick { position: static; height: 28px; }
+.card .more { fill: var(--text-3); font: 400 11px var(--font); }
+.canvas[data-detail="names"] .card .title { font-size: 13.5px; }
+
+/* ---- what changed since the last version ------------------------------------------ */
+.card.mark-added > .body { stroke: var(--added); stroke-width: 1.5; }
+.card.mark-changed > .body { stroke: color-mix(in srgb, var(--changed) 75%, transparent); stroke-width: 1.5; }
+.card.selected.mark-added > .body, .card.selected.mark-changed > .body { stroke: var(--accent); stroke-width: 2; }
+.card .mark-tag rect { stroke: none; }
+.card.mark-added .mark-tag rect { fill: var(--added); }
+.card.mark-changed .mark-tag rect { fill: var(--changed); }
+.card .mark-tag text { fill: #10130f; font: 700 9.5px var(--mono); letter-spacing: 0.04em; }
+.card .row.mark-added .row-hit { fill: color-mix(in srgb, var(--added) 13%, transparent); }
+.card .row.mark-changed .row-hit { fill: color-mix(in srgb, var(--changed) 15%, transparent); }
+.card .row.mark-added .cname, .card .row.mark-changed .cname { font-weight: 600; }
+.card .row.mark-added .mark-dot { fill: var(--added); }
+.card .row.mark-changed .mark-dot { fill: var(--changed); }
+.card .row:hover .mark-dot { display: none; }
+.legend .lg-tag { display: inline-block; padding: 1px 5px; border-radius: 4px; font: 700 9px var(--mono); color: #10130f; margin-right: -2px; }
+.legend .lg-tag.added { background: var(--added); }
+.legend .lg-tag.changed { background: var(--changed); }
+
+/* ---- details panel: close, and reopen from the canvas ------------------------------- */
+.rail-tabs .rail-close { flex: none; margin-left: 4px; }
+.rail-open { display: none; margin-left: auto; height: 36px; gap: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25); }
+.editor.rail-closed .rail-open { display: inline-flex; }
+@media (max-width: 860px) {
+  .editor.rail-closed .rail-open { display: none; }
+  .top-row { top: 60px; left: 12px; right: 12px; }
+  /* app.css hides pressed-state toggles in the zoom bar on phones; the detail switch stays. */
+  .float.view-ctl .seg button { display: inline-block; }
+  .focus-bar .faint { display: none; }
+}

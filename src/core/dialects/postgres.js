@@ -123,7 +123,11 @@ function renderOp(op, ctx, seen) {
     case 'fk.add':
       return [`alter table ${qt(op.table)} add constraint ${q(op.fk.name)} foreign key (${q(op.column.name)}) references ${qt(op.ref)} (${q(op.refColumn.name)})${fkActions(op.fk)};`];
     case 'index.create':
-      return [`create ${op.index.unique ? 'unique ' : ''}index ${q(op.index.name)} on ${qt(op.table)} (${op.columns.map((c) => q(c.name)).join(', ')});`];
+      // Declared as a UNIQUE constraint: write it as one, so a later DROP CONSTRAINT works.
+      if (op.index.constraint && op.index.unique && !op.index.where && !op.index.using) {
+        return [`alter table ${qt(op.table)} add constraint ${q(op.index.name)} unique (${op.columns.map((c) => q(c.name)).join(', ')});`];
+      }
+      return [`create ${op.index.unique ? 'unique ' : ''}index ${q(op.index.name)} on ${qt(op.table)}${op.index.using ? ` using ${op.index.using}` : ''} (${op.columns.map((c) => q(c.name)).join(', ')})${op.index.where ? ` where ${op.index.where}` : ''};`];
     case 'check.add': return [`alter table ${qt(op.table)} add constraint ${q(op.check.name)} check (${op.check.expr});`];
     case 'comment.table': return [`comment on table ${qt(op.table)} is ${op.comment ? sqlString(op.comment) : 'null'};`];
     case 'comment.column': return [`comment on column ${qt(op.table)}.${q(op.column.name)} is ${op.comment ? sqlString(op.comment) : 'null'};`];
@@ -141,16 +145,31 @@ function render(ops, ctx) {
     if (op.op === 'enum.removeValue' && sql.length) notes.push(`Rows that still use '${op.value}' make this fail. Update them first.`);
     if (sql.length || notes.length) blocks.push(block(op, sql, notes));
   }
-  // Extension types (vector, citext, PostGIS…) need their extension before first use.
-  const exts = new Set();
+  // Extension types (vector, citext, PostGIS…) and default functions (uuid_generate_v4…)
+  // need their extension before first use.
+  const exts = new Map();
   for (const op of ops) {
-    const cols = op.op === 'table.create' ? op.table.columns : op.op === 'column.add' ? [op.column] : op.op === 'column.alter' && op.changes.type ? [op.to] : [];
-    for (const c of cols) { const e = extensionFor(c.type); if (e) exts.add(e); }
+    const cols = op.op === 'table.create' ? op.table.columns : op.op === 'column.add' ? [op.column]
+      : op.op === 'column.alter' && (op.changes.type || op.changes.default) ? [op.to] : [];
+    for (const c of cols) {
+      const e = extensionFor(c.type);
+      if (e) exts.set(e, 'a column type');
+      const f = String(c.default || '').match(DEFAULT_FN);
+      if (f) exts.set(FN_EXT[f[1].toLowerCase()], `${f[1].toLowerCase()}()`);
+    }
   }
-  const preamble = [...exts].sort().map((e) => `-- ${e} provides a column type used below
-create extension if not exists ${e};`);
+  const preamble = [...exts].sort(([a], [b]) => a.localeCompare(b)).map(([e, why]) => `-- ${e} provides ${why} used below
+create extension if not exists ${/^[a-z_]+$/.test(e) ? e : `"${e}"`};`);
   return { blocks, preamble, postamble: [] };
 }
+
+// Functions used in column defaults that live in an extension, not in core Postgres.
+const FN_EXT = {
+  uuid_generate_v1: 'uuid-ossp', uuid_generate_v1mc: 'uuid-ossp', uuid_generate_v3: 'uuid-ossp',
+  uuid_generate_v4: 'uuid-ossp', uuid_generate_v5: 'uuid-ossp', uuid_nil: 'uuid-ossp',
+  gen_salt: 'pgcrypto', crypt: 'pgcrypto', digest: 'pgcrypto', hmac: 'pgcrypto', gen_random_bytes: 'pgcrypto',
+};
+const DEFAULT_FN = new RegExp(String.raw`\b(${Object.keys(FN_EXT).join('|')})\s*\(`, 'i');
 
 export const postgres = {
   id: 'postgres', label: 'PostgreSQL', transactional: true,

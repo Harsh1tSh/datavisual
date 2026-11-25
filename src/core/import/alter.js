@@ -16,9 +16,12 @@ function findConstraint(t, name) {
   return null;
 }
 
-function dropConstraint(t, name, ctx) {
+function dropConstraint(t, name, ctx, ifExists = false) {
   const k = findConstraint(t, name);
-  if (!k) { ctx.notes.push(`${t.name}: constraint ${name} not found; nothing dropped.`); return; }
+  if (!k) { if (!ifExists) ctx.notes.push(`${t.name}: constraint ${name} not found; nothing dropped.`); return; }
+  // Remember what was dropped: re-adding the same definition later in the file is no change.
+  if (k.kind === 'check') ctx.dropped?.set(`check:${t.id}:${name}`, k.check);
+  if (k.kind === 'index') ctx.dropped?.set(`index:${name}`, { ...k.index, columnNames: k.index.columnIds.map((id) => t.columns.find((c) => c.id === id)?.name) });
   if (k.kind === 'pk') { for (const c of t.columns) c.pk = false; t.pkName = null; }
   if (k.kind === 'unique') { k.column.unique = false; k.column.uniqueName = null; }
   if (k.kind === 'fk') k.column.fk = null;
@@ -77,10 +80,21 @@ export function alterTableAction(cur, ctx, t, h) {
   if (cur.accept('add')) {
     let name = null;
     if (cur.accept('constraint')) name = cur.ident();
+    // Postgres refuses a second constraint with the same name; a guarded DO block skips it.
+    if (name && findConstraint(t, name)) {
+      if (!ctx.guarded) ctx.notes.push(`${t.name}: constraint ${name} already exists; not added again.`);
+      cur.captureUntil([]); return;
+    }
     const k = h.readTableConstraint(cur, name);
     if (k) { h.applyConstraint(t, k, ctx); cur.accept('not', 'valid'); return; }
     cur.accept('column');
-    if (cur.accept('if', 'not', 'exists') && t.columns.some((c) => c.name === cur.peek().v.toLowerCase())) { cur.captureUntil([]); return; }
+    const ifNot = cur.accept('if', 'not', 'exists');
+    const nameTok = cur.peek();
+    const colName = nameTok && (nameTok.q ? nameTok.v : nameTok.v.toLowerCase());
+    if (t.columns.some((c) => c.name === colName)) {
+      if (!ifNot && !ctx.guarded) ctx.notes.push(`${t.name}.${colName} already exists; not added again.`);
+      cur.captureUntil([]); return;
+    }
     const r = h.readColumn(cur, local);
     t.columns.push(r.column);
     if (r.enum) ctx.schema.enums.push(r.enum);
@@ -90,7 +104,7 @@ export function alterTableAction(cur, ctx, t, h) {
     return;
   }
   if (cur.accept('drop')) {
-    if (cur.accept('constraint')) { cur.accept('if', 'exists'); dropConstraint(t, cur.ident(), ctx); cur.accept('cascade') || cur.accept('restrict'); return; }
+    if (cur.accept('constraint')) { const ifx = cur.accept('if', 'exists'); dropConstraint(t, cur.ident(), ctx, ifx); cur.accept('cascade') || cur.accept('restrict'); return; }
     if (cur.accept('primary', 'key')) { for (const c of t.columns) c.pk = false; t.pkName = null; return; }
     if (cur.accept('foreign', 'key')) { dropConstraint(t, cur.ident(), ctx); return; }
     if (cur.accept('index') || cur.accept('key')) { dropConstraint(t, cur.ident(), ctx); return; }

@@ -168,10 +168,16 @@ function render(ops, ctx0) {
         sql = [...ensureKeyable(t, op.column), ...ensureKeyable(op.ref, op.refColumn), `${s};`];
         break;
       }
-      case 'index.create':
+      case 'index.create': {
+        if (op.index.using && op.index.using !== 'hash') { blocks.push(block(op, [], [`MySQL has no ${op.index.using} index, so ${op.index.name} is left out.`])); continue; }
+        // MySQL has no partial indexes: the index covers every row, and a partial UNIQUE can't
+        // be kept as unique (rows outside the condition could then collide).
+        const unique = op.index.unique && !op.index.where;
+        if (op.index.where) notes.push(`MySQL has no partial indexes: this one covers all rows, not only where ${op.index.where}.${op.index.unique ? ' Uniqueness for those rows must be checked by the application.' : ''}`);
         sql = op.columns.flatMap((c) => ensureKeyable(t, c));
-        sql.push(`create ${op.index.unique ? 'unique ' : ''}index ${q(op.index.name)} on ${tn} (${op.columns.map((c) => prefixed(ctx, t, c)).join(', ')});`);
+        sql.push(`create ${unique ? 'unique ' : ''}index ${q(op.index.name)} on ${tn} (${op.columns.map((c) => prefixed(ctx, t, c)).join(', ')});`);
         break;
+      }
       case 'check.add':
         if (/::/.test(op.check.expr)) notes.push('This check uses a Postgres cast (::); edit it for MySQL.');
         sql = [`alter table ${tn} add constraint ${q(op.check.name)} check (${op.check.expr});`];

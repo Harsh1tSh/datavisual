@@ -14,6 +14,20 @@ export function sortMigrationFiles(files) {
     .sort((a, b) => key(a).localeCompare(key(b), 'en', { numeric: true }));
 }
 
+/**
+ * Which database a folder of migrations is for, from what's in it. Supabase only when there is
+ * something Supabase-specific (its folder, auth schema, policies or RLS); otherwise plain
+ * PostgreSQL, whose projects aren't warned about row level security.
+ */
+export function guessDialect(files) {
+  // Comments often quote names in backticks (Markdown habit), so look at code only.
+  const all = files.map((f) => f.text).join('\n').replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  if (files.some((f) => /(^|\/)supabase\//i.test(key(f))) || /\bauth\.(users|uid|jwt|role)\b|\bcreate policy\b|\benable row level security\b|\bstorage\.buckets\b/i.test(all)) return 'supabase';
+  if (/\bengine\s*=\s*\w+|\bauto_increment\b|`\w+`/i.test(all)) return 'mysql';
+  if (/\bautoincrement\b|\bpragma\b|\bwithout rowid\b/i.test(all)) return 'sqlite';
+  return 'postgres';
+}
+
 /** files: [{ name, path?, text }] → { steps: [{ name, text, schema, skipped, notes, applied }], schema } */
 export function replayMigrations(files, start = emptySchema()) {
   let schema = clone(start);

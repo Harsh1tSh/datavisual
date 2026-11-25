@@ -14,6 +14,8 @@ import { openImport, exportMenu } from './dialogs.js';
 import { attachCanvasEditing } from './canvas-edit.js';
 import { createMinimap } from './minimap.js';
 import { ICONS } from './render-svg.js';
+import { DETAILS, detailOf, relayoutView } from './view.js';
+import { createFocusBar } from './focus-bar.js';
 
 const PANELS = { inspect: renderInspector, changes: renderChanges, versions: renderVersions, doctor: renderDoctor };
 
@@ -64,7 +66,8 @@ export function renderEditor(root) {
       .map(([k, l]) => h('span', { html: `${ico(k)}${l}` })),
     h('span', {}, h('b', { class: 'lg-u' }, 'U1'), 'Unique together'),
     h('span', {}, h('b', { class: 'lg-pill' }, '1'), h('i', { class: 'lg-line' }), h('b', { class: 'lg-pill' }, 'N'), 'One to many'),
-    h('span', {}, h('i', { class: 'lg-line dashed' }), 'Optional'));
+    h('span', {}, h('i', { class: 'lg-line dashed' }), 'Optional'),
+    h('span', {}, h('b', { class: 'lg-tag added' }, 'NEW'), h('b', { class: 'lg-tag changed' }, 'EDITED'), 'Since last version'));
   const schemaPick = h('select', { class: 'select schema-pick', 'aria-label': 'Schema', title: 'Show one schema', onChange: (e) => { S.schemaFilter = e.target.value || null; canvas.render(); } });
   const refreshSchemas = () => {
     const names = [...new Set(p.draft.tables.map((t) => t.schema || 'public'))].sort();
@@ -72,17 +75,27 @@ export function renderEditor(root) {
     if (S.schemaFilter && !names.includes(S.schemaFilter)) S.schemaFilter = null;
     schemaPick.replaceChildren(h('option', { value: '' }, 'All schemas'), ...names.map((n) => h('option', { value: n, selected: S.schemaFilter === n ? 'selected' : null }, `schema: ${n}`)));
   };
-  const wrap = h('div', { class: 'canvas-wrap' }, canvas.el, empty,
+  // Level of detail: every column, keys only, or table names only (see view.js).
+  const detailSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Detail' });
+  const drawDetail = () => detailSeg.replaceChildren(...DETAILS.map(([id, label, title]) => h('button', {
+    class: detailOf() === id ? 'on' : '', 'aria-pressed': String(detailOf() === id), title,
+    onClick: () => { if (detailOf() === id) return; p.settings.detail = id; drawDetail(); changed({ source: 'detail', structural: false }); requestAnimationFrame(() => canvas.fit()); },
+  }, label)));
+  drawDetail();
+  const focusBar = createFocusBar(canvas);
+  // One row across the top: detail switch, then the focus bar, then (panel closed) Details.
+  // It wraps instead of overlapping when the canvas is narrow.
+  const topRow = h('div', { class: 'top-row' }, h('div', { class: 'float view-ctl' }, detailSeg, schemaPick), focusBar.el);
+  const wrap = h('div', { class: 'canvas-wrap' }, canvas.el, empty, topRow,
     h('div', { class: 'float bl' },
       h('button', { class: 'btn ghost sm icon', 'aria-label': 'Zoom out', html: icon('zoomOut'), onClick: () => canvas.zoomBy(1 / 1.2) }),
       zoomVal,
       h('button', { class: 'btn ghost sm icon', 'aria-label': 'Zoom in', html: icon('zoomIn'), onClick: () => canvas.zoomBy(1.2) }),
       h('span', { class: 'sep' }),
       h('button', { class: 'btn ghost sm icon', title: 'Fit to screen (F)', 'aria-label': 'Fit to screen', html: icon('fit'), onClick: () => canvas.fit() }),
-      h('button', { class: 'btn ghost sm icon', title: 'Tidy up: auto-layout', 'aria-label': 'Auto-layout', html: icon('layout'), onClick: () => { edit((s) => autoLayout(s), { structural: false }); canvas.fit(); } }),
+      h('button', { class: 'btn ghost sm icon', title: 'Tidy up: auto-layout', 'aria-label': 'Auto-layout', html: icon('layout'), onClick: () => { if (relayoutView()) canvas.render(); else edit((s) => autoLayout(s), { structural: false }); canvas.fit(); } }),
       diffBtn,
       h('button', { class: 'btn ghost sm legend-btn', title: 'What the icons mean', onClick: () => wrap.classList.toggle('legend-open') }, 'Legend')),
-    schemaPick,
     legend,
     h('div', { class: 'mm-corner' }, minimap.el),
     minimap.lost);
@@ -104,12 +117,21 @@ export function renderEditor(root) {
   const rail = h('aside', { class: 'rail', 'aria-label': 'Details' }, tabs, railBody);
   const shell = h('div', { class: 'editor' }, top, h('div', { class: 'editor-main' }, wrap, rail));
   root.replaceChildren(shell);
-  if (matchMedia('(max-width: 860px)').matches) shell.classList.add('rail-closed');
+  // The panel stays closed once the user closes it: picking a table no longer pops it open.
+  let railHidden = false;
+  try { railHidden = localStorage.getItem('dv-rail-hidden') === '1'; } catch { /* optional */ }
+  function setRail(open) {
+    shell.classList.toggle('rail-closed', !open);
+    railHidden = !open;
+    try { localStorage.setItem('dv-rail-hidden', open ? '0' : '1'); } catch { /* optional */ }
+  }
+  if (railHidden || matchMedia('(max-width: 860px)').matches) shell.classList.add('rail-closed');
+  topRow.append(h('button', { class: 'btn rail-open', title: 'Show the details panel (])', html: `${icon('panel')}<span>Details</span>`, onClick: () => setRail(true) }));
 
   // ---- panels ----------------------------------------------------------------------
   function showPanel(name, open = false) {
     S.panel = name;
-    if (open) shell.classList.remove('rail-closed');
+    if (open) setRail(true);
     renderTabs();
     PANELS[name](railBody, { canvas, showPanel });
   }
@@ -125,9 +147,9 @@ export function renderEditor(root) {
     ];
     tabs.replaceChildren(...def.map(([id, ic, label, c]) => h('button', {
       class: `rail-tab${S.panel === id ? ' on' : ''}`, role: 'tab', 'aria-selected': String(S.panel === id),
-      onClick: () => { if (S.panel === id) shell.classList.toggle('rail-closed'); else showPanel(id, true); },
+      onClick: () => { if (S.panel === id) setRail(shell.classList.contains('rail-closed')); else showPanel(id, true); },
       html: `<span>${label}</span>${c ? `<span class="count${c.warn ? ' warn' : ''}">${c.n}</span>` : ''}`,
-    })));
+    })), h('button', { class: 'btn ghost sm icon rail-close', 'aria-label': 'Hide panel', title: 'Hide panel (])', html: icon('x'), onClick: () => setRail(false) }));
   }
   function refreshChrome() {
     const plan = currentPlan(p.settings.dialect);
@@ -166,7 +188,7 @@ export function renderEditor(root) {
       at = Math.min(at, Math.max(0, items.length - 1));
       list.replaceChildren(...items.map((it, i) => h('li', { class: i === at ? 'on' : '', onClick: () => go(it) }, it.label, h('span', { class: 'faint' }, it.hint))));
     };
-    const go = (it) => { box.remove(); select(it.t.id, it.c?.id || null); canvas.centerOn(it.t.id); showPanel('inspect', true); };
+    const go = (it) => { box.remove(); select(it.t.id, it.c?.id || null); canvas.centerOn(it.t.id); showPanel('inspect', !railHidden); };
     input.addEventListener('input', () => { at = 0; draw(); });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { at = Math.min(items.length - 1, at + 1); draw(); e.preventDefault(); }
@@ -193,6 +215,7 @@ export function renderEditor(root) {
     else if (e.key === 'f' || e.key === 'F') canvas.fit();
     else if (e.key === '/') { e.preventDefault(); openPalette(); }
     else if (e.key === 'Escape') select(null);
+    else if (e.key === ']') setRail(shell.classList.contains('rail-closed'));
     else if ((e.key === 'Enter' || e.key === 'F2') && S.selection.tableId) { e.preventDefault(); emit('rename-selection'); }
     else if (e.key === 'c' && S.selection.tableId) { e.preventDefault(); emit('add-column', { tableId: S.selection.tableId }); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && S.selection.tableId) emit('delete-selection');
@@ -201,7 +224,7 @@ export function renderEditor(root) {
 
   const offs = [
     on('change', (d) => { refreshChrome(); if (!(d.source && d.source === S.panel)) PANELS[S.panel](railBody, { canvas, showPanel, passive: true }); }),
-    on('select', () => { if (S.panel !== 'inspect' && S.selection.tableId) S.panel = 'inspect'; if (S.selection.tableId) shell.classList.remove('rail-closed'); showPanel(S.panel); }),
+    on('select', () => { if (S.panel !== 'inspect' && S.selection.tableId) S.panel = 'inspect'; if (S.selection.tableId && !railHidden) shell.classList.remove('rail-closed'); showPanel(S.panel); }),
     on('saving', () => { saveState.classList.toggle('busy', S.saving); saveState.lastChild.textContent = S.saving ? 'Saving…' : 'Saved'; }),
     on('view', ({ k }) => { zoomVal.textContent = `${Math.round(k * 100)}%`; }),
     on('undo', undo),
@@ -215,5 +238,5 @@ export function renderEditor(root) {
   showPanel(S.panel || 'inspect');
   requestAnimationFrame(() => canvas.render());
 
-  return () => { offs.forEach((f) => f()); removeEventListener('keydown', onKey); detachEditing(); legendRO.disconnect(); minimap.destroy(); canvas.destroy(); emit('closed'); };
+  return () => { offs.forEach((f) => f()); removeEventListener('keydown', onKey); detachEditing(); legendRO.disconnect(); minimap.destroy(); focusBar.destroy(); canvas.destroy(); emit('closed'); };
 }

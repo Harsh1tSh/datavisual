@@ -43,7 +43,7 @@ try:
         page.wait_for_timeout(400)
         check('the file picker loads the sample into the import box', 'course marketplace' in page.locator('.dialog textarea').input_value())
         note = page.locator('.dialog .faint').last.inner_text()
-        check('the preview explains extensions instead of calling them skipped', 'Extensions come back automatically' in note and 'not modelled' not in note, note)
+        check('the preview says everything was read and the extension is kept, not lost', 'Every table, column, key and enum was read' in note and '2 extensions' in note and 'not modelled' not in note and '⚠' not in note, note)
         page.get_by_role('button', name='Create project').click(); page.wait_for_timeout(1500)
         toast = ' '.join(page.locator('.toast').all_inner_texts())
         check('the project is named after the file and nothing is reported lost', page.locator('.crumb input').input_value() == 'showcase' and 'skipped' not in toast, (page.locator('.crumb input').input_value(), toast))

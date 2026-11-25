@@ -51,10 +51,16 @@ export function cardSize(t) {
   let longest = t.name.length + (t.schema && t.schema !== 'public' ? t.schema.length + 1 : 0);
   let px = longest * CHAR + 40 + 64 + 40; // header icons (+, delete) and the RLS chip need room
   for (const c of t.columns) px = Math.max(px, kw + (c.name.length + c.type.length + 3) * CHAR + 34 + (t.external ? 0 : DEL_GUTTER));
+  // Compact views (see ui/view.js): names only = header + one summary line; keys = key rows +
+  // a "+N more" line.
+  if (t.compact === 'names') return { w: Math.min(MAX_W, Math.max(180, Math.round(longest * CHAR + 92))), h: HEADER + FOOT };
   const w = Math.min(MAX_W, Math.max(MIN_W, Math.round(px)));
+  if (t.compact === 'keys') return { w, h: HEADER + t.columns.length * ROW + FOOT + PAD_BOTTOM };
   const h = HEADER + Math.max(1, t.columns.length) * ROW + (t.external ? 0 : ADD_ROW) + PAD_BOTTOM;
   return { w, h };
 }
+
+export const FOOT = 24; // the summary line under a compact card
 
 /** Shorten to `max` characters with an ellipsis. */
 export const clip = (s, max) => (String(s).length <= max ? String(s) : `${String(s).slice(0, Math.max(1, max - 1))}…`);

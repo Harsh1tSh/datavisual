@@ -136,3 +136,16 @@ test('statements it cannot read are reported, not lost', () => {
   assert.deepEqual(r.skipped.map((s) => s.kind), ['CREATE VIEW']);
   assert.equal(r.schema.tables.length, 1);
 });
+
+test('a migrations folder is opened for the database it was written for', async () => {
+  const { guessDialect } = await import('../src/core/import/replay.js');
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const dir = new URL('./fixtures/guarded/', import.meta.url);
+  const guarded = readdirSync(dir).map((name) => ({ name, text: readFileSync(new URL(name, dir), 'utf8') }));
+  assert.equal(guessDialect(guarded), 'postgres', 'plain Postgres, even with DO blocks and uuid-ossp');
+  assert.equal(guessDialect([{ name: 'a.sql', path: 'app/supabase/migrations/a.sql', text: 'create table t (id int);' }]), 'supabase');
+  assert.equal(guessDialect([{ name: 'a.sql', text: 'create table p (id uuid references auth.users);' }]), 'supabase');
+  assert.equal(guessDialect([{ name: 'a.sql', text: 'CREATE TABLE `t` (id int AUTO_INCREMENT) ENGINE=InnoDB;' }]), 'mysql');
+  assert.equal(guessDialect([{ name: 'a.sql', text: 'create table t (id integer primary key autoincrement);' }]), 'sqlite');
+  assert.equal(guessDialect([{ name: 'a.sql', text: '-- a route cannot live on `truck`, see `trip`' + String.fromCharCode(10) + '/* `x` */ create table trip (id serial primary key);' }]), 'postgres', 'backticks in comments are not MySQL');
+});

@@ -6,8 +6,29 @@ import { Cursor, statements } from './lexer.js';
 import { readColumn, readTableConstraint, applyConstraint, readReference, cleanDefault, importType } from './columns.js';
 import { clone, emptySchema, newTable, newColumn, newEnum, newIndex, removeTable, removeColumn, authUsersTable } from '../model.js';
 import { alterTableAction } from './alter.js';
+import { doBlock } from './plpgsql.js';
 
-const IGNORE = /^(set|select|begin|commit|start|grant|revoke|analyze|vacuum|reset|pragma|use|lock|alter (table|sequence|type|function|schema|view)\s.*\sowner to)\b/i;
+const IGNORE = /^(set|select|begin|commit|start|analyze|vacuum|reset|pragma|use|lock|alter (table|sequence|type|function|schema|view)\s.*\sowner to)\b/i;
+
+/**
+ * Why a statement isn't drawn. Only 'error' and 'other' can mean the design is incomplete;
+ * the rest never change a table's shape.
+ *   data       INSERT / UPDATE / DELETE …   rows, not structure
+ *   code       functions, triggers, procedures, DO blocks without DDL
+ *   extension  CREATE EXTENSION (comes back by itself for the types that need it)
+ *   security   policies, grants, roles
+ *   dynamic    EXECUTE inside a DO block: built at run time, can't be read
+ *   other      anything else the designer doesn't model (views, sequences…)
+ *   error      a statement that couldn't be read
+ */
+export function categoryOf(text) {
+  const s = text.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (/^(insert|update|delete|copy|merge|truncate|with)\b/.test(s)) return 'data';
+  if (/^(create (or replace )?(constraint )?(function|procedure|trigger|event trigger|rule|aggregate|operator)|drop (function|procedure|trigger|event trigger|rule|aggregate)|alter (function|procedure|trigger)|comment on (function|procedure|trigger)|do|call)\b/.test(s)) return 'code';
+  if (/^(create|drop|alter) extension\b/.test(s)) return 'extension';
+  if (/^(create|alter|drop) (policy|role|user|group)\b|^(grant|revoke)\b|^alter default privileges\b/.test(s)) return 'security';
+  return 'other';
+}
 
 /**
  * Apply SQL text to a copy of `schema`.
@@ -15,14 +36,22 @@ const IGNORE = /^(set|select|begin|commit|start|grant|revoke|analyze|vacuum|rese
  */
 export function applySql(schemaIn, sql) {
   const schema = clone(schemaIn || emptySchema());
-  const ctx = { schema, notes: [], refs: [], skipped: [], applied: 0 };
+  // dropped: constraints and indexes dropped earlier in this file, by name, so dropping and
+  // re-adding the same definition (a common "safe to re-run" idiom) keeps its identity.
+  const ctx = { schema, notes: [], refs: [], skipped: [], applied: 0, dropped: new Map(), guarded: false };
+  const skip = (text, extra = {}) => ctx.skipped.push({ kind: kindOf(text), category: categoryOf(text), text: text.slice(0, 400), ...extra });
   for (const st of statements(sql)) {
     const cur = new Cursor(st.toks, sql);
     try {
-      if (handle(cur, ctx)) ctx.applied++;
-      else if (!IGNORE.test(st.text)) ctx.skipped.push({ kind: kindOf(st.text), text: st.text.slice(0, 400) });
+      if (cur.accept('do')) {
+        const r = doBlock(cur, ctx, (c) => { ctx.guarded = true; try { return handle(c, ctx); } finally { ctx.guarded = false; } });
+        if (r.applied) ctx.applied++;
+        if (r.dynamic.length) skip(st.text, { category: 'dynamic', dynamic: r.dynamic.map((d) => d.slice(0, 200)) });
+        else if (!r.applied && !r.conditional) skip(st.text);
+      } else if (handle(cur, ctx)) ctx.applied++;
+      else if (!IGNORE.test(st.text)) skip(st.text);
     } catch (err) {
-      ctx.skipped.push({ kind: 'Could not read', text: st.text.slice(0, 400), error: err.message });
+      ctx.skipped.push({ kind: 'Could not read', category: 'error', text: st.text.slice(0, 400), error: err.message });
     }
   }
   resolveRefs(ctx);
@@ -67,7 +96,10 @@ function handle(cur, ctx) {
   if (cur.accept('drop', 'index')) {
     cur.accept('concurrently'); cur.accept('if', 'exists');
     const q = cur.qname();
-    for (const t of ctx.schema.tables) t.indexes = t.indexes.filter((i) => i.name !== q.name);
+    for (const t of ctx.schema.tables) {
+      for (const i of t.indexes) if (i.name === q.name) ctx.dropped.set(`index:${q.name}`, { ...i, columnNames: i.columnIds.map((id) => t.columns.find((c) => c.id === id)?.name) });
+      t.indexes = t.indexes.filter((i) => i.name !== q.name);
+    }
     return true;
   }
   if (cur.accept('drop', 'type')) {
@@ -123,13 +155,15 @@ function createIndex(cur, ctx) {
   const unique = cur.accept('unique');
   cur.expect('index');
   cur.accept('concurrently');
-  cur.accept('if', 'not', 'exists');
+  const ifNotExists = cur.accept('if', 'not', 'exists');
   let name = null;
   if (!cur.at('on')) name = cur.qname().name;
   cur.expect('on');
   cur.accept('only');
   const t = needTable(ctx, cur.qname());
-  if (cur.accept('using')) cur.next();
+  let using = '';
+  if (cur.accept('using')) using = cur.ident().toLowerCase();
+  if (using === 'btree') using = '';
   cur.expectPunct('(');
   const cols = [];
   while (!cur.acceptPunct(')')) {
@@ -140,16 +174,45 @@ function createIndex(cur, ctx) {
     cols.push(tok.q ? tok.v : tok.v.toLowerCase());
     cur.acceptPunct(',');
   }
-  if (cur.at('where')) ctx.notes.push(`Index ${name}: partial index condition dropped.`);
+  let where = '';
+  while (!cur.done()) {
+    if (cur.accept('where')) { where = normWhere(cur.src.slice(cur.peek().s, cur.toks[cur.toks.length - 1].e)); break; }
+    if (cur.accept('include')) { cur.skipBalanced(); ctx.notes.push(`Index ${name}: INCLUDE columns aren't modelled.`); continue; }
+    if (cur.accept('with') || cur.accept('tablespace')) { cur.skipBalanced(); continue; }
+    cur.next();
+  }
   const ids = cols.map((n) => needColumn(t, n).id);
+  const existing = name ? t.indexes.find((i) => i.name === name) : null;
+  if (existing && ifNotExists) return true;
+  // Re-created with the same definition after a DROP in this file: the same index.
+  const was = existing || ctx.dropped.get(`index:${name}`);
+  const same = was && was.unique === unique && (was.where || '') === where && (was.using || '') === using
+    && (was.columnNames || was.columnIds.map((id) => t.columns.find((c) => c.id === id)?.name)).join() === cols.join();
   t.indexes = t.indexes.filter((i) => !name || i.name !== name);
-  t.indexes.push(newIndex({ name, unique, columnIds: ids }));
+  t.indexes.push(newIndex({ id: same ? was.id : undefined, name, unique, columnIds: ids, where, using }));
   return true;
+}
+
+/** `(a = 1)` and `a = 1` are the same condition; Postgres prints the first. */
+export function normWhere(s) {
+  let w = String(s || '').trim().replace(/\s+/g, ' ');
+  const wrapped = (x) => {
+    if (!x.startsWith('(') || !x.endsWith(')')) return false;
+    let d = 0;
+    for (let i = 0; i < x.length; i++) {
+      if (x[i] === '(') d++; else if (x[i] === ')') d--;
+      if (d === 0 && i < x.length - 1) return false;
+    }
+    return true;
+  };
+  while (wrapped(w)) w = w.slice(1, -1).trim();
+  return w;
 }
 
 function createType(cur, ctx) {
   const q = cur.qname();
   if (!cur.accept('as', 'enum')) return false;
+  if (ctx.guarded && ctx.schema.enums.some((e) => e.name === q.name && e.schema === q.schema)) return true;
   cur.expectPunct('(');
   const values = [];
   while (!cur.acceptPunct(')')) { values.push(cur.next().v); cur.acceptPunct(','); }

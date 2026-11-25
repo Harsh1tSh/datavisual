@@ -154,6 +154,8 @@ export function readTableConstraint(cur, name = null) {
   return null;
 }
 
+export const normExpr = (e) => String(e || '').trim().replace(/\s+/g, ' ');
+
 /** Apply a table-level constraint to a table. Unresolved FKs are queued on ctx.refs. */
 export function applyConstraint(t, k, ctx) {
   const byName = (n) => t.columns.find((c) => c.name === n);
@@ -173,6 +175,8 @@ export function applyConstraint(t, k, ctx) {
     if (k.columns.length !== 1) { t.notes = `${t.notes ? `${t.notes}\n` : ''}Composite FK (${k.columns.join(', ')}) → ${k.ref.ref.name} is not modelled.`; ctx.notes.push(`${t.name}: composite foreign key kept as a note.`); return; }
     ctx.refs.push({ table: t, column: byName(k.columns[0]), ref: { ...k.ref, name: k.name } });
   } else if (k.kind === 'check') {
-    t.checks.push(newCheck({ id: uid('k'), name: k.name, expr: k.expr }));
+    const was = k.name && ctx.dropped?.get(`check:${t.id}:${k.name}`);
+    const same = was && normExpr(was.expr) === normExpr(k.expr);
+    t.checks.push(newCheck({ id: same ? was.id : uid('k'), name: k.name, expr: k.expr }));
   }
 }

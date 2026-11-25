@@ -189,7 +189,7 @@ function diffTable(pt, nt, ctx) {
 }
 
 function diffIndexes(pt, nt, add) {
-  const sig = (t, i) => `${i.unique}|${i.columnIds.join(',')}|${i.name}`;
+  const sig = (t, i) => `${i.unique}|${i.columnIds.join(',')}|${i.name}|${i.using || ''}|${normDefault(i.where)}`;
   const PI = byId(pt.indexes);
   const NI = byId(nt.indexes);
   for (const [id, pi] of PI) {
@@ -207,11 +207,11 @@ function diffChecks(pt, nt, add) {
   const NK = byId(nt.checks || []);
   for (const [id, pk] of PK) {
     const nk = NK.get(id);
-    if (!nk || nk.expr !== pk.expr || nk.name !== pk.name) add({ op: 'check.drop', table: pt, check: pk, text: `Drop check ${pk.name}` });
+    if (!nk || normDefault(nk.expr) !== normDefault(pk.expr) || nk.name !== pk.name) add({ op: 'check.drop', table: pt, check: pk, text: `Drop check ${pk.name}` });
   }
   for (const [id, nk] of NK) {
     const pk = PK.get(id);
-    if (!pk || nk.expr !== pk.expr || nk.name !== pk.name) add({ op: 'check.add', table: nt, check: nk, severity: pk ? undefined : 'caution', text: `Add check ${nk.name}: ${nk.expr}` });
+    if (!pk || normDefault(nk.expr) !== normDefault(pk.expr) || nk.name !== pk.name) add({ op: 'check.add', table: nt, check: nk, severity: pk ? undefined : 'caution', text: `Add check ${nk.name}: ${nk.expr}` });
   }
 }
 
@@ -227,5 +227,6 @@ function fkAddOp(schema, t, c, existingTable) {
 
 function indexCreateOp(t, i) {
   const columns = i.columnIds.map((id) => t.columns.find((c) => c.id === id)).filter(Boolean);
-  return { op: 'index.create', table: t, index: i, columns, text: `Create ${i.unique ? 'unique ' : ''}index ${i.name} on ${tableLabel(t)} (${columns.map((c) => c.name).join(', ')})` };
+  const how = `${i.using ? ` using ${i.using}` : ''}${i.where ? ` where ${i.where}` : ''}`;
+  return { op: 'index.create', table: t, index: i, columns, text: `Create ${i.unique ? 'unique ' : ''}index ${i.name} on ${tableLabel(t)} (${columns.map((c) => c.name).join(', ')})${how}` };
 }

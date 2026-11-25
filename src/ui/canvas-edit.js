@@ -23,14 +23,16 @@ export function attachCanvasEditing(canvas, wrap) {
   const C = (t, id) => t?.columns.find((c) => c.id === id);
 
   // ---- inline editor -------------------------------------------------------------
-  function close() { if (editor) { editor.input.remove(); editor.list.remove(); editor = null; } }
+  // Removing a focused input fires its blur, which commits and calls close() again: take the
+  // editor out first so that nested call finds nothing left to do.
+  function close() { const e = editor; editor = null; if (e) { e.input.remove(); e.list.remove(); } }
 
   /** Types are chosen from the searchable picker, opened right under the type cell. */
   function pickType(tableId, columnId) {
-    const t = T(tableId);
-    const col = C(t, columnId);
+    const t = canvas.viewTable(tableId); // as drawn: compact views show fewer rows
+    const col = C(T(tableId), columnId);
     const { w } = cardSize(t);
-    const i = t.columns.indexOf(col);
+    const i = t.columns.findIndex((c) => c.id === columnId);
     const k = canvas.view.k;
     const p = canvas.toLocal(t.x + w * 0.45, t.y + HEADER + i * ROW);
     const r = wrap.getBoundingClientRect();
@@ -44,7 +46,7 @@ export function attachCanvasEditing(canvas, wrap) {
     });
   }
 
-  function inline({ tableId, columnId, part }) {
+  function inline({ tableId, columnId, part, typed = null }) {
     close();
     const t = T(tableId);
     const col = C(t, columnId);
@@ -58,7 +60,7 @@ export function attachCanvasEditing(canvas, wrap) {
       'aria-label': part === 'title' ? 'Table name' : part === 'type' ? 'Column type' : 'Column name' });
     wrap.append(list, input);
     const place = () => {
-      const tt = T(tableId);
+      const tt = canvas.viewTable(tableId); // as drawn: compact views show fewer rows
       if (!tt) return close();
       const { w } = cardSize(tt);
       const kw = keyColumnWidth(tt);
@@ -96,7 +98,30 @@ export function attachCanvasEditing(canvas, wrap) {
     });
     input.addEventListener('blur', () => commit('blur'));
     editor = { input, list, place };
-    requestAnimationFrame(() => { input.focus(); input.select(); });
+    requestAnimationFrame(() => {
+      input.focus(); input.select();
+      // Keys typed before the box appeared (see addColumn) belong to it.
+      if (typed?.text) input.value = typed.text;
+      if (typed?.end) commit(typed.end);
+    });
+  }
+
+  /** Until the name box opens, keystrokes are kept for it instead of firing shortcuts. */
+  function holdKeys() {
+    const buf = { text: '', end: null };
+    const grab = (e) => {
+      // Only while nothing else is being typed into (another name box, a panel field…).
+      if (e.ctrlKey || e.metaKey || e.altKey || buf.end || editor || e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (e.key.length === 1) buf.text += e.key;
+      else if (e.key === 'Backspace') buf.text = buf.text.slice(0, -1);
+      else if (e.key === 'Enter') buf.end = 'enter';
+      else if (e.key === 'Tab') buf.end = 'tab';
+      else if (e.key === 'Escape') buf.end = 'cancel';
+      else return;
+      e.preventDefault(); e.stopImmediatePropagation();
+    };
+    addEventListener('keydown', grab, true);
+    return { buf, release: () => removeEventListener('keydown', grab, true) };
   }
 
   function applyName(tableId, columnId, text) {
@@ -145,7 +170,9 @@ export function attachCanvasEditing(canvas, wrap) {
     });
     select(tableId, c.id);
     emit('reveal', { tableId, columnId: c.id });
-    setTimeout(() => inline({ tableId, columnId: c.id, part: 'name' }), 280);
+    // The box opens once the view has scrolled to the new row; typing can start right away.
+    const held = holdKeys();
+    setTimeout(() => { held.release(); if (!editor) inline({ tableId, columnId: c.id, part: 'name', typed: held.buf }); }, 280);
     return c.id;
   }
 

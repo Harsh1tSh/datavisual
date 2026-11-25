@@ -59,6 +59,8 @@ export function newIndex(p = {}) {
     columnIds: p.columnIds ?? [],
     unique: p.unique ?? false,
     constraint: p.constraint ?? false, // true when it came from a UNIQUE constraint
+    where: p.where ?? '', // partial index condition, e.g. "is_latest = true"
+    using: p.using ?? '', // index method other than btree: gin, gist, hash, brin…
   };
 }
 

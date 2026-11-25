@@ -114,7 +114,7 @@ export function shape(s, { checks = true, comments = true } = {}) {
         default: String(c.default || '').trim(), identity: c.identity || '', fk: ref(c),
         ...(comments ? { comment: c.comment || '' } : {}),
       }])),
-      indexes: t.indexes.map((i) => `${i.unique ? 'u:' : ''}${i.columnIds.map((id) => t.columns.find((c) => c.id === id)?.name).join(',')}`).sort(),
+      indexes: t.indexes.map((i) => `${i.unique ? 'u:' : ''}${i.columnIds.map((id) => t.columns.find((c) => c.id === id)?.name).join(',')}${i.using ? ` using ${i.using}` : ''}${i.where ? ' partial' : ''}`).sort(),
       ...(checks ? { checks: (t.checks || []).length } : {}),
       rls: !!t.rls,
       ...(comments ? { comment: t.comment || '' } : {}),

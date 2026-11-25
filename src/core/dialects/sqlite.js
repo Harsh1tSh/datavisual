@@ -90,9 +90,13 @@ export function createTableSql(schema, t, name, notes) {
   return `create table ${q(name)} (\n${lines.join('\n')}\n);`;
 }
 
-const indexSql = (t, i) => {
+/** SQLite has partial indexes but no index methods (gin, gist…). '' when it can't be written. */
+const indexSql = (t, i, notes = []) => {
   const cols = i.columnIds.map((id) => t.columns.find((c) => c.id === id)).filter(Boolean);
-  return `create ${i.unique ? 'unique ' : ''}index ${q(i.name)} on ${q(t.name)} (${cols.map((c) => q(c.name)).join(', ')});`;
+  if (i.using) notes.push(`index ${i.name}: SQLite has no ${i.using} indexes, so it is a plain index here.`);
+  const where = i.where ? sqliteExpr(i.where) : '';
+  if (i.where && !where) { notes.push(`index ${i.name} is partial (where ${i.where}) with Postgres-only syntax, so it is left out here.`); return ''; }
+  return `create ${i.unique ? 'unique ' : ''}index ${q(i.name)} on ${q(t.name)} (${cols.map((c) => q(c.name)).join(', ')})${where ? ` where ${where}` : ''};`;
 };
 
 /** Which existing tables can't be changed in place and need a rebuild. */
@@ -141,7 +145,7 @@ function rebuildBlock(ctx, id) {
     `insert into ${q(tmp)} (${cols}) select ${cols} from ${q(nt.name)};`,
     `drop table ${q(nt.name)};`,
     `alter table ${q(tmp)} rename to ${q(nt.name)};`,
-    ...nt.indexes.map((i) => indexSql(nt, i)),
+    ...nt.indexes.map((i) => indexSql(nt, i, notes)).filter(Boolean),
   ];
   return { text: `Rebuild table ${nt.name} (SQLite can't make these changes in place)`, severity: 'caution', sql, notes };
 }
@@ -190,7 +194,7 @@ function render(ops, ctx) {
       }
       case 'column.drop': sql = [`alter table ${q(op.table.name)} drop column ${q(op.column.name)};`]; break;
       case 'table.drop': sql = [`drop table ${q(op.table.name)};`]; break;
-      case 'index.create': sql = [indexSql(op.table, op.index)]; break;
+      case 'index.create': sql = [indexSql(op.table, op.index, notes)].filter(Boolean); break;
       default: throw new Error(`sqlite: unhandled op ${op.op}`);
     }
     blocks.push(block(op, sql, notes));

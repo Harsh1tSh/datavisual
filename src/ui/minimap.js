@@ -19,7 +19,7 @@ export function createMinimap(canvas) {
   let map = null; // world → minimap transform
 
   function draw() {
-    const tables = S.project.draft.tables;
+    const tables = canvas.tables().length ? canvas.tables() : S.project.draft.tables;
     const b = bounds(tables);
     const v = canvas.view;
     const { w: cw, h: ch } = canvas.size();
@@ -38,7 +38,7 @@ export function createMinimap(canvas) {
       const { w, h: hh } = cardSize(t);
       const fill = t.id === sel ? 'var(--accent)' : TABLE_COLORS[t.color] || 'var(--text-3)';
       return `<rect x="${ox + t.x * k}" y="${oy + t.y * k}" width="${Math.max(2, w * k)}" height="${Math.max(2, hh * k)}" rx="1.5" fill="${fill}" opacity="${t.id === sel ? 0.9 : 0.55}"/>`;
-    }).join('') + `<rect class="mm-frame" x="${ox + vis.x * k}" y="${oy + vis.y * k}" width="${vis.w * k}" height="${vis.h * k}" rx="3"/>`;
+    }).join('') + `<rect class="mm-frame" x="${ox + vis.x * k}" y="${oy + vis.y * k}" width="${Math.max(0, vis.w * k)}" height="${Math.max(0, vis.h * k)}" rx="3"/>`;
     // Nothing in view? Offer the way back.
     const anyVisible = tables.some((t) => {
       const { w, h: hh } = cardSize(t);

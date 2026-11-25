@@ -3,10 +3,11 @@
 import { S, edit } from './state.js';
 import { h, icon, copy, download, toast, openMenu, highlightSql } from './dom.js';
 import { putProject } from './store.js';
-import { newProject } from '../core/model.js';
+import { newProject, relations } from '../core/model.js';
+import { summaryLine } from '../core/import/report.js';
 import { applySql, parseSql } from '../core/import/ddl.js';
 import { CATALOG_QUERY, importCatalog } from '../core/import/catalog.js';
-import { sortMigrationFiles } from '../core/import/replay.js';
+import { sortMigrationFiles, guessDialect } from '../core/import/replay.js';
 import { projectFromMigrations, projectFromSchema, restoreBackup, backupJson } from '../core/project.js';
 import { autoLayout } from '../core/layout.js';
 import { schemaMarkdown } from '../core/context.js';
@@ -83,14 +84,11 @@ export function openImport(tab = 'sql', { into = false } = {}) {
     toast(`Imported as version 1 (marked as already applied)${report}`);
   }
 
-  // CREATE EXTENSION isn't drawn, but every generated file adds back the extensions its column
-  // types need (citext, vector…), so it isn't reported as lost.
+  // What wasn't drawn, grouped by why (see core/import/report.js).
   function skipNote(skipped, long = false) {
-    const ext = skipped.filter((x) => x.kind === 'CREATE EXTENSION').length;
-    const other = skipped.filter((x) => x.kind !== 'CREATE EXTENSION');
-    const kinds = [...new Set(other.map((x) => x.kind))].slice(0, 4).join(', ');
-    if (long) return `${other.length ? ` ${other.length} statements not modelled (${kinds}).` : ''}${ext ? ' Extensions come back automatically for the column types that need them.' : ''}`;
-    return other.length ? ` · ${other.length} statements skipped (${kinds})` : '';
+    const line = summaryLine(skipped);
+    if (!line) return '';
+    return long ? ` ${line}.` : ` · ${line}`;
   }
 
   function sqlPane() {
@@ -119,7 +117,7 @@ export function openImport(tab = 'sql', { into = false } = {}) {
 
   function migrationsPane() {
     let files = [];
-    const db = h('select', { class: 'select', style: { width: 'auto' } }, ...Object.values(DIALECTS).map((d) => h('option', { value: d.id }, d.label)));
+    const db = h('select', { class: 'select', style: { width: 'auto' }, onChange: () => { db.dataset.chosen = '1'; } }, ...Object.values(DIALECTS).map((d) => h('option', { value: d.id }, d.label)));
     const list = h('ul', { class: 'filelist' });
     const pickFolder = h('input', { type: 'file', webkitdirectory: true, multiple: true, hidden: true, onChange: (e) => load(e.target.files) });
     const pickFiles = h('input', { type: 'file', accept: '.sql', multiple: true, hidden: true, onChange: (e) => load(e.target.files) });
@@ -134,6 +132,7 @@ export function openImport(tab = 'sql', { into = false } = {}) {
       files = sortMigrationFiles(await Promise.all(sql.map(async (f) => ({ name: (f.webkitRelativePath || f.name).split('/').slice(-2).join('/').replace(/^[^/]*migrations\//, ''), path: f.webkitRelativePath || f.name, text: await f.text() }))));
       files = files.map((f) => ({ ...f, name: f.name.endsWith('/migration.sql') ? f.name : f.name.split('/').pop() }));
       list.replaceChildren(...files.map((f, i) => h('li', {}, h('span', { class: 'n' }, String(i + 1)), h('span', { class: 'grow' }, f.name), h('span', { class: 'faint' }, `${(f.text.length / 1024).toFixed(1)} KB`))));
+      if (files.length && !db.dataset.chosen) db.value = guessDialect(files); // the user's own pick wins
       go2.disabled = !files.length;
       go2.textContent = files.length ? `Open ${files.length} migration${files.length > 1 ? 's' : ''}` : 'Open';
     }
@@ -141,9 +140,10 @@ export function openImport(tab = 'sql', { into = false } = {}) {
       const top = files[0]?.path.includes('/') ? files[0].path.split('/')[0] : '';
       const { project: p, steps } = projectFromMigrations(top && !/^(migrations|supabase)$/i.test(top) ? top : 'Imported migrations', files, db.value);
       if (into && S.project) { finishSchema(p.draft, p.name, ''); return; }
-      const skipped = steps.reduce((n, s) => n + s.skipped.length, 0);
+      const all = steps.flatMap((s) => s.skipped);
+      const tables = p.draft.tables.filter((t) => !t.external).length;
       await putProject(p); close(); go(p.id);
-      toast(`Opened ${steps.length} migration${steps.length === 1 ? '' : 's'} as versions${skipped ? ` · ${skipped} statement${skipped === 1 ? '' : 's'} not modelled (see each version)` : ''}`, { timeout: 8000 });
+      toast(`Opened ${steps.length} migration${steps.length === 1 ? '' : 's'} as versions: ${tables} tables, ${p.draft.enums.length} enums, ${relations(p.draft).length} links. ${summaryLine(all) || 'Every statement was read'}.${all.length ? ' Details in Versions.' : ''}`, { timeout: 10000 });
     } }, 'Open');
     pane.replaceChildren(drop, pickFolder, pickFiles,
       h('div', { class: 'add-row' }, h('button', { class: 'btn sm ghost', onClick: () => pickFiles.click() }, 'Or pick individual .sql files')),

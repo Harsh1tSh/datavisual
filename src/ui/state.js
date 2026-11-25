@@ -10,6 +10,7 @@ export const S = {
   panel: 'inspect',
   showDiff: true,
   schemaFilter: null, // show one schema only, or null for all
+  isolate: true, // a selected table fades out every table it is not linked to
   viewDialect: null, // database shown in the Changes panel (defaults to the project's)
   saving: false,
 };

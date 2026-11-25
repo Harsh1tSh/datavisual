@@ -6,13 +6,17 @@ import { cardSize } from './geometry.js';
 const GAP_X = 120;
 const GAP_Y = 48;
 
-export function autoLayout(schema, { onlyIds = null, origin = { x: 80, y: 80 } } = {}) {
+/**
+ * linksFrom: tables whose foreign keys define the links, when `schema` holds lighter copies
+ * that don't draw every column (the compact views).
+ */
+export function autoLayout(schema, { onlyIds = null, origin = { x: 80, y: 80 }, linksFrom = null } = {}) {
   const tables = schema.tables.filter((t) => !onlyIds || onlyIds.has(t.id));
   if (!tables.length) return;
   const ids = new Set(tables.map((t) => t.id));
   const parents = new Map(tables.map((t) => [t.id, new Set()]));
-  for (const t of tables) for (const c of t.columns) {
-    if (c.fk && ids.has(c.fk.tableId) && c.fk.tableId !== t.id) parents.get(t.id).add(c.fk.tableId);
+  for (const t of linksFrom || tables) for (const c of t.columns) {
+    if (c.fk && ids.has(t.id) && ids.has(c.fk.tableId) && c.fk.tableId !== t.id) parents.get(t.id).add(c.fk.tableId);
   }
 
   // Rank = longest chain of parents (bounded, so cycles terminate).
@@ -57,6 +61,12 @@ export function autoLayout(schema, { onlyIds = null, origin = { x: 80, y: 80 } }
     col.forEach((t, i) => order.set(t.id, i + ci * 0.001));
   });
 
+  // A rank with many tables (everything that points at `users`, say) would make one very tall
+  // column. Past a height that keeps the whole diagram roughly 16:10, it wraps into a
+  // neighbouring column, keeping its order.
+  let area = 0;
+  for (const t of tables) { const { w, h } = cardSize(t); area += (w + GAP_X) * (h + GAP_Y); }
+  const maxH = Math.max(900, Math.sqrt(area / 1.6) * 1.1);
   let x = origin.x;
   for (const col of columns) {
     if (!col) continue;
@@ -64,6 +74,7 @@ export function autoLayout(schema, { onlyIds = null, origin = { x: 80, y: 80 } }
     let widest = 0;
     for (const t of col) {
       const { w, h } = cardSize(t);
+      if (y > origin.y && y + h - origin.y > maxH) { x += widest + GAP_X / 2; y = origin.y; widest = 0; }
       t.x = x; t.y = y;
       y += h + GAP_Y;
       widest = Math.max(widest, w);

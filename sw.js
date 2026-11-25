@@ -2,7 +2,7 @@
 // plain copies (browsers refuse to serve a redirected response to a navigation), and
 // navigations go network-first, falling back to the cached "./".
 
-const VERSION = 'dv-1.4.1';
+const VERSION = 'dv-1.5.0';
 const ASSETS = [
   './',
   './manifest.webmanifest',
@@ -16,6 +16,7 @@ const ASSETS = [
   './styles/base.css',
   './styles/app.css',
   './styles/panels.css',
+  './styles/canvas-views.css',
   './src/core/context.js',
   './src/core/dialects/common.js',
   './src/core/dialects/mysql.js',
@@ -27,6 +28,8 @@ const ASSETS = [
   './src/core/import/catalog.js',
   './src/core/import/columns.js',
   './src/core/import/ddl.js',
+  './src/core/import/plpgsql.js',
+  './src/core/import/report.js',
   './src/core/import/lexer.js',
   './src/core/import/replay.js',
   './src/core/layout.js',
@@ -43,6 +46,9 @@ const ASSETS = [
   './src/ui/actions.js',
   './src/ui/app.js',
   './src/ui/canvas.js',
+  './src/ui/viewport.js',
+  './src/ui/view.js',
+  './src/ui/focus-bar.js',
   './src/ui/canvas-edit.js',
   './src/ui/dialogs.js',
   './src/ui/dom.js',

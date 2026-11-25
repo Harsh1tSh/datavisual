@@ -3,3 +3,6 @@ node_modules/
 .DS_Store
 tests/e2e/.fixture/
 tests/e2e/.shots/
+tests/local/
+tests/pg/local-*.mjs
+tests/e2e/local_*.py

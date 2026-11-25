@@ -3,12 +3,12 @@
 
 import { S, edit, select, currentPlan, on, emit } from './state.js';
 import { cardSvg, ghostSvg, edgesSvg, neighbours, enumNamesOf } from './render-svg.js';
-import { cardSize, bounds, HEADER, ROW } from '../core/geometry.js';
+import { cardSize, HEADER, ROW } from '../core/geometry.js';
 import { planLink } from '../core/relate.js';
 import { createLinkHint } from './link-hint.js';
+import { viewTables, detailOf, moveInView } from './view.js';
+import { createViewport } from './viewport.js';
 
-const MIN_K = 0.15;
-const MAX_K = 2.5;
 const SNAP = 8;
 
 export function createCanvas() {
@@ -23,34 +23,30 @@ export function createCanvas() {
   const pattern = svg.querySelector('#dv-dots');
   const G = { ghosts: svg.querySelector('.ghosts'), edges: svg.querySelector('.edges'), cards: svg.querySelector('.cards'), temp: svg.querySelector('.temp') };
 
-  const viewKey = () => `dv-view-${S.project.id}`;
-  let view = loadView();
   let hoverId = null;
 
-  function loadView() {
-    try { const v = JSON.parse(localStorage.getItem(`dv-view-${S.project.id}`)); if (v && isFinite(v.k)) return v; } catch { /* none */ }
-    return null;
-  }
-  function saveView() { try { localStorage.setItem(viewKey(), JSON.stringify(view)); } catch { /* optional */ } }
-
-  function applyView() {
-    const tr = `translate(${view.x} ${view.y}) scale(${view.k})`;
-    vp.setAttribute('transform', tr);
-    pattern.setAttribute('patternTransform', tr);
-    emit('view', { ...view });
-  }
-
   // ---- rendering ---------------------------------------------------------------------
+  // V: the tables as drawn at the current level of detail (ui/view.js), VM: by id.
+  let V = [];
+  let VM = new Map();
+  const vt = (id) => VM.get(id) || S.project.draft.tables.find((x) => x.id === id);
+  const W = createViewport({ svg, vp, pattern, tables: () => (V.length ? V : S.project.draft.tables), table: vt });
+  const { st, rect, toWorld, toLocal, zoomAt, fit, centerOn, centerOnPoint, reveal, viewCenter } = W;
+
+  /** A selected table isolates its neighbourhood (S.isolate); hovering only hints at it. */
   function focusSet() {
-    const id = hoverId || S.selection.tableId;
-    return id ? neighbours(S.project.draft, id) : null;
+    const sel = S.selection.tableId;
+    if (sel) return S.isolate ? neighbours(S.project.draft, sel) : null;
+    return hoverId ? neighbours(S.project.draft, hoverId) : null;
   }
+  const edgeOpts = (hidden) => ({ focus: focusSet(), focusId: S.isolate ? S.selection.tableId : null, selectedEdge: S.selection.edgeId, hidden, tables: V });
 
   const cardOpts = (t, marks, focus, enums) => ({
     selected: S.selection.tableId === t.id,
     columnId: S.selection.tableId === t.id ? S.selection.columnId : null,
     dim: focus && !focus.has(t.id),
     mark: marks?.tables[t.id],
+    markCount: marks ? S.project.draft.tables.find((x) => x.id === t.id)?.columns.filter((c) => marks.columns[c.id]).length + (marks.removedColumns[t.id]?.length || 0) : 0,
     colMarks: marks && marks.tables[t.id] !== 'added' ? marks.columns : null,
     removedCols: marks?.removedColumns[t.id],
     enums, interactive: true,
@@ -67,13 +63,17 @@ export function createCanvas() {
     const marks = S.showDiff ? currentPlan(S.project.settings.dialect).marks : null;
     const focus = focusSet();
     const enums = enumNamesOf(s);
-    G.ghosts.innerHTML = marks ? marks.removedTables.map(ghostSvg).join('') : '';
+    V = viewTables();
+    VM = new Map(V.map((t) => [t.id, t]));
+    svg.classList.toggle('isolating', !!(S.isolate && S.selection.tableId));
+    svg.dataset.detail = detailOf();
+    G.ghosts.innerHTML = marks && detailOf() === 'all' ? marks.removedTables.map(ghostSvg).join('') : '';
     const hidden = hiddenIds();
-    G.edges.innerHTML = edgesSvg(s, focus, S.selection.edgeId, hidden);
+    G.edges.innerHTML = edgesSvg(s, edgeOpts(hidden));
     // Selected card last, so it is never under another card.
-    const order = s.tables.filter((t) => !hidden.has(t.id)).sort((a, b) => (a.id === S.selection.tableId) - (b.id === S.selection.tableId));
+    const order = V.filter((t) => !hidden.has(t.id)).sort((a, b) => (a.id === S.selection.tableId) - (b.id === S.selection.tableId));
     G.cards.innerHTML = order.map((t) => cardSvg(t, cardOpts(t, marks, focus, enums))).join('');
-    if (!view) fit(false);
+    if (!st.view) fit(false);
     emit('rendered');
   }
 
@@ -81,16 +81,18 @@ export function createCanvas() {
   function renderOne(id) {
     const t = S.project.draft.tables.find((x) => x.id === id);
     const old = G.cards.querySelector(`.card[data-t="${id}"]`);
-    if (!t || !old) return render();
+    if (!t || !old || detailOf() !== 'all') return render();
     const marks = S.showDiff ? currentPlan(S.project.settings.dialect).marks : null;
     const tmp = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     tmp.innerHTML = cardSvg(t, cardOpts(t, marks, focusSet(), enumNamesOf(S.project.draft)));
     old.replaceWith(tmp.firstChild);
-    G.edges.innerHTML = edgesSvg(S.project.draft, focusSet(), S.selection.edgeId, hiddenIds());
+    G.edges.innerHTML = edgesSvg(S.project.draft, edgeOpts(hiddenIds()));
     emit('rendered');
   }
 
+  // Hover only changes emphasis, so it doesn't redraw (keeps hovering cheap on big schemas).
   function refocus() {
+    if (S.selection.tableId) return; // a selection's focus doesn't follow the pointer
     const focus = focusSet();
     for (const el of G.cards.children) el.classList.toggle('dim', !!focus && !focus.has(el.dataset.t));
     for (const el of G.edges.children) {
@@ -99,77 +101,6 @@ export function createCanvas() {
       el.classList.toggle('dim', !!focus && !touches && !el.classList.contains('sel'));
     }
   }
-
-  // ---- view helpers ------------------------------------------------------------------
-  const rect = () => svg.getBoundingClientRect();
-  const toWorld = (cx, cy) => { const r = rect(); return { x: (cx - r.left - view.x) / view.k, y: (cy - r.top - view.y) / view.k }; };
-  /** World → position inside the canvas element (for HTML overlays). */
-  const toLocal = (wx, wy) => ({ x: view.x + wx * view.k, y: view.y + wy * view.k });
-
-  function zoomAt(cx, cy, factor) {
-    const r = rect();
-    const k = Math.min(MAX_K, Math.max(MIN_K, view.k * factor));
-    const px = cx - r.left, py = cy - r.top;
-    view = { k, x: px - ((px - view.x) / view.k) * k, y: py - ((py - view.y) / view.k) * k };
-    applyView(); saveView();
-  }
-
-  function fit(animate = true) {
-    const b = bounds(S.project.draft.tables);
-    const r = rect();
-    if (!r.width) { view = view || { x: 0, y: 0, k: 1 }; applyView(); return; }
-    if (!b) { view = { x: r.width / 2 - 200, y: 120, k: 1 }; applyView(); return; }
-    const pad = r.width < 600 ? 20 : 72;
-    const k = Math.min(1.1, Math.max(MIN_K, Math.min((r.width - pad * 2) / b.w, (r.height - pad * 2) / b.h)));
-    animateTo({ k, x: (r.width - b.w * k) / 2 - b.x * k, y: (r.height - b.h * k) / 2 - b.y * k }, animate);
-  }
-
-  function centerOnPoint(wx, wy, animate = true) {
-    const r = rect();
-    animateTo({ k: view.k, x: r.width / 2 - wx * view.k, y: r.height / 2 - wy * view.k }, animate);
-  }
-
-  function centerOn(tableId) {
-    const t = S.project.draft.tables.find((x) => x.id === tableId);
-    if (!t) return;
-    const r = rect();
-    const { w, h: hh } = cardSize(t);
-    const k = Math.max(view.k, 0.8);
-    animateTo({ k, x: r.width / 2 - (t.x + w / 2) * k, y: r.height / 2 - (t.y + hh / 2) * k }, true);
-  }
-
-  function animateTo(target, animate) {
-    if (!view || !animate || matchMedia('(prefers-reduced-motion: reduce)').matches) { view = target; applyView(); saveView(); return; }
-    const from = { ...view };
-    const t0 = performance.now();
-    const step = (now) => {
-      const p = Math.min(1, (now - t0) / 260);
-      const e = 1 - (1 - p) ** 3;
-      view = { k: from.k + (target.k - from.k) * e, x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e };
-      applyView();
-      if (p < 1) requestAnimationFrame(step); else saveView();
-    };
-    requestAnimationFrame(step);
-  }
-
-  /** Pan just enough that a table's row (or header) is on screen. */
-  function reveal(tableId, columnId = null) {
-    const t = S.project.draft.tables.find((x) => x.id === tableId);
-    if (!t || !view) return;
-    const r = rect();
-    const { w } = cardSize(t);
-    const i = columnId ? t.columns.findIndex((c) => c.id === columnId) : -1;
-    const top = t.y + (i >= 0 ? HEADER + i * ROW : 0), bottom = top + (i >= 0 ? ROW : HEADER);
-    const m = 72;
-    let dx = 0, dy = 0;
-    const sx0 = view.x + t.x * view.k, sx1 = view.x + (t.x + w) * view.k;
-    const sy0 = view.y + top * view.k, sy1 = view.y + bottom * view.k;
-    if (sy1 > r.height - m) dy = r.height - m - sy1; else if (sy0 < m) dy = m - sy0;
-    if (sx1 > r.width - m) dx = Math.max(r.width - m - sx1, m - sx0); else if (sx0 < m) dx = m - sx0;
-    if (dx || dy) animateTo({ ...view, x: view.x + dx, y: view.y + dy }, true);
-  }
-
-  const viewCenter = () => { const r = rect(); return toWorld(r.left + r.width / 2 - 120, r.top + r.height / 2 - 80); };
 
   // ---- pointer interaction -------------------------------------------------------------
   const pointers = new Map();
@@ -188,12 +119,12 @@ export function createCanvas() {
     if (h.act && h.card) { drag = { kind: 'act', act: h.act.dataset.act, tableId: h.card.dataset.t, columnId: h.act.dataset.col || null }; return; }
     if (h.handle && h.card) { drag = { kind: 'link', tableId: h.card.dataset.t, columnId: h.handle.dataset.handle }; return; }
     if (h.card) {
-      const t = S.project.draft.tables.find((x) => x.id === h.card.dataset.t);
+      const t = vt(h.card.dataset.t);
       drag = { kind: 'card', el: h.card, t, ox: t.x, oy: t.y, sx: e.clientX, sy: e.clientY, moved: false, columnId: h.row?.dataset.c || null };
       return;
     }
     if (h.edge) { drag = { kind: 'edge', edgeId: h.edge.dataset.edge, sx: e.clientX, sy: e.clientY }; return; }
-    drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false };
+    drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: st.view.x, vy: st.view.y, moved: false };
   });
 
   svg.addEventListener('pointermove', (e) => {
@@ -207,20 +138,19 @@ export function createCanvas() {
     if (drag.kind === 'pan') {
       const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
       if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; svg.classList.add('panning'); }
-      view = { ...view, x: drag.vx + dx, y: drag.vy + dy };
-      applyView();
+      W.set({ ...st.view, x: drag.vx + dx, y: drag.vy + dy });
     } else if (drag.kind === 'card') {
-      const dx = (e.clientX - drag.sx) / view.k, dy = (e.clientY - drag.sy) / view.k;
-      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3 / view.k) return;
+      const dx = (e.clientX - drag.sx) / st.view.k, dy = (e.clientY - drag.sy) / st.view.k;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3 / st.view.k) return;
       drag.moved = true;
       drag.el.classList.add('dragging');
       drag.t.x = Math.round((drag.ox + dx) / SNAP) * SNAP;
       drag.t.y = Math.round((drag.oy + dy) / SNAP) * SNAP;
       drag.el.setAttribute('transform', `translate(${drag.t.x},${drag.t.y})`);
-      G.edges.innerHTML = edgesSvg(S.project.draft, focusSet(), S.selection.edgeId, hiddenIds());
+      G.edges.innerHTML = edgesSvg(S.project.draft, edgeOpts(hiddenIds()));
     } else if (drag.kind === 'link') {
       const p = toWorld(e.clientX, e.clientY);
-      const t = S.project.draft.tables.find((x) => x.id === drag.tableId);
+      const t = vt(drag.tableId);
       const ci = t.columns.findIndex((c) => c.id === drag.columnId);
       const sx = t.x + cardSize(t).w, sy = t.y + HEADER + ci * ROW + ROW / 2;
       const under = document.elementFromPoint(e.clientX, e.clientY);
@@ -240,18 +170,19 @@ export function createCanvas() {
     pointers.delete(e.pointerId);
     if (!drag) return;
     const d = drag;
-    if (d.kind === 'pinch') { if (pointers.size < 2) { drag = null; saveView(); } return; }
+    if (d.kind === 'pinch') { if (pointers.size < 2) { drag = null; W.save(); } return; }
     drag = null;
     svg.classList.remove('panning');
     if (d.kind === 'act') emit('canvas-act', { act: d.act, tableId: d.tableId, columnId: d.columnId });
     else if (d.kind === 'edge') emit('select-edge', { edgeId: d.edgeId });
-    else if (d.kind === 'pan') { saveView(); if (!d.moved) select(null); }
+    else if (d.kind === 'pan') { W.save(); if (!d.moved) select(null); }
     else if (d.kind === 'card') {
       d.el.classList.remove('dragging');
       if (d.moved) {
         const { x, y } = d.t;
         d.t.x = d.ox; d.t.y = d.oy;
-        edit((s) => { const t = s.tables.find((q) => q.id === d.t.id); t.x = x; t.y = y; }, { key: `move-${d.t.id}`, structural: false });
+        if (detailOf() !== 'all') { moveInView(S.project, d.t.id, x, y); render(); } // compact layout is its own
+        else edit((s) => { const t = s.tables.find((q) => q.id === d.t.id); t.x = x; t.y = y; }, { key: `move-${d.t.id}`, structural: false });
       } else select(d.t.id, d.columnId);
     } else if (d.kind === 'link') {
       G.temp.innerHTML = '';
@@ -274,19 +205,19 @@ export function createCanvas() {
 
   function pinchStart() {
     const [a, b] = [...pointers.values()];
-    return { kind: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y), v0: { ...view } };
+    return { kind: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y), v0: { ...st.view } };
   }
   function pinchMove() {
     const [a, b] = [...pointers.values()];
     const dd = Math.hypot(a.x - b.x, a.y - b.y);
-    view = { ...drag.v0 };
+    st.view = { ...drag.v0 };
     zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, dd / drag.d0);
   }
 
   svg.addEventListener('wheel', (e) => {
     e.preventDefault();
     if (e.ctrlKey || e.metaKey) zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0022));
-    else { view = { ...view, x: view.x - e.deltaX, y: view.y - e.deltaY }; applyView(); saveView(); }
+    else { W.set({ ...st.view, x: st.view.x - e.deltaX, y: st.view.y - e.deltaY }); W.save(); }
   }, { passive: false });
 
   // The first click of a double-click selects the card, which redraws it, so the event's
@@ -313,14 +244,15 @@ export function createCanvas() {
     on('select', scheduleRender),
     on('reveal', ({ tableId, columnId }) => requestAnimationFrame(() => reveal(tableId, columnId))),
   ];
-  const ro = new ResizeObserver(() => { if (!view) fit(false); else applyView(); });
+  const ro = new ResizeObserver(() => { if (!st.view) fit(false); else W.apply(); });
   ro.observe(svg);
 
   return {
     el: svg,
     render, fit, centerOn, centerOnPoint, viewCenter, toLocal,
     zoomBy: (f) => { const r = rect(); zoomAt(r.left + r.width / 2, r.top + r.height / 2, f); },
-    get view() { return view ? { ...view } : { x: 0, y: 0, k: 1 }; },
+    get view() { return st.view ? { ...st.view } : { x: 0, y: 0, k: 1 }; },
+    viewTable: vt, tables: () => V,
     size: () => { const r = rect(); return { w: r.width, h: r.height }; },
     destroy() { offs.forEach((f) => f()); ro.disconnect(); },
   };
