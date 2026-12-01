@@ -15,9 +15,13 @@ const ALIASES = {
   uuid: 'uuid', id: 'uuid', email: 'text', url: 'text', bytes: 'bytea', blob: 'bytea', serial: 'serial',
 };
 
+// Type names made of several words, read as one token: character varying(20),
+// timestamp with time zone, double precision…
+const MULTI = String.raw`(?:character\s+varying|double\s+precision|bit\s+varying|(?:timestamp|time)(?:\(\d+\))?\s+with(?:out)?\s+time\s+zone)(?:\s*\([^)]*\))?(?:\[\])?`;
+
 function tokens(text) {
   const out = [];
-  const re = /'(?:[^']|'')*'|"[^"]*"|[^\s()]+(?:\([^)]*\))?(?:\[\])?|\S/g;
+  const re = new RegExp(`${MULTI}|'(?:[^']|'')*'|"[^"]*"|[^\\s()]+(?:\\([^)]*\\))?(?:\\[\\])?|\\S`, 'gi');
   let m;
   while ((m = re.exec(text))) out.push(m[0]);
   return out;
@@ -36,6 +40,9 @@ const looksLikeType = (tok, enums) => {
  * Returns { name, type?, pk?, unique?, nullable?, default?, ref?, unknown: [] }.
  * `ref` is a table name to resolve against the schema.
  */
+// SQL words and values that are right without quotes.
+const BARE_OK = /^(null|true|false|now|current_date|current_time|current_timestamp|current_user|session_user|localtime|localtimestamp)$/i;
+
 export function parseQuickColumn(text, { enums = [] } = {}) {
   const toks = tokens(String(text || '').trim());
   const out = { name: '', unknown: [] };
@@ -63,8 +70,12 @@ export function parseQuickColumn(text, { enums = [] } = {}) {
     else if (!out.type && looksLikeType(raw, enums)) out.type = ALIASES[t] || normalizeType(raw);
     else out.unknown.push(raw);
   }
-  if (out.ref) out.ref = out.ref.replace(/[.(].*$/, '');
+  // Keep a schema: -> auth.users is auth.users, not a table called auth. Drop a (column).
+  if (out.ref) out.ref = out.ref.replace(/\(.*$/, '');
   if (out.pk && !out.type) out.type = 'bigint';
+  // A bare word as a text default is a value: = active means 'active'.
+  const textual = !out.type || /^(text|varchar|char|citext)(\(|\[|$)/.test(out.type) || enums.includes(out.type);
+  if (out.default && textual && /^[A-Za-z_]\w*$/.test(out.default) && !BARE_OK.test(out.default)) out.default = `'${out.default}'`;
   return out;
 }
 

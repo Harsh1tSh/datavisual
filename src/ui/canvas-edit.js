@@ -4,7 +4,7 @@
 
 import { S, edit, select, on, emit } from './state.js';
 import { h, toast, openMenuAt } from './dom.js';
-import { newColumn, newIndex, newTable, removeTable, removeColumn, uniqueTableName, enumLabel, tableLabel } from '../core/model.js';
+import { newColumn, newIndex, newTable, removeTable, removeColumn, uniqueTableName, enumLabel, tableLabel, alsoRemoved } from '../core/model.js';
 import { ALL_TYPES } from '../core/types.js';
 import { cardSize, keyColumnWidth, HEADER, ROW } from '../core/geometry.js';
 import { parseQuickColumn, isQuick } from '../core/quick.js';
@@ -111,7 +111,7 @@ export function attachCanvasEditing(canvas, wrap) {
     const buf = { text: '', end: null };
     const grab = (e) => {
       // Only while nothing else is being typed into (another name box, a panel field…).
-      if (e.ctrlKey || e.metaKey || e.altKey || buf.end || editor || e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (document.querySelector('.scrim') || e.ctrlKey || e.metaKey || e.altKey || buf.end || editor || e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
       if (e.key.length === 1) buf.text += e.key;
       else if (e.key === 'Backspace') buf.text = buf.text.slice(0, -1);
       else if (e.key === 'Enter') buf.end = 'enter';
@@ -180,9 +180,10 @@ export function attachCanvasEditing(canvas, wrap) {
     const t = T(tableId);
     const c = C(t, columnId);
     if (!c) return;
-    edit((s) => removeColumn(s, tableId, columnId));
+    let gone = { indexes: [], checks: [] };
+    edit((s) => { gone = removeColumn(s, tableId, columnId); });
     select(tableId);
-    undoToast(`Deleted ${t.name}.${c.name}`);
+    undoToast(`Deleted ${t.name}.${c.name}.${alsoRemoved(gone)}`);
   }
 
   function deleteTable(tableId) {

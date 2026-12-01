@@ -125,7 +125,11 @@ test('quick column syntax', () => {
   assert.equal(singular('categories'), 'category');
   assert.equal(singular('statuses'), 'status');
   assert.equal(singular('boxes'), 'box');
-  assert.equal(singular('people'), 'people');
+  assert.equal(singular('people'), 'person');
+  // Invariant words, -ie and -che plurals, and words that only change their last part.
+  for (const [p, one] of [['movies', 'movie'], ['series', 'series'], ['houses', 'house'], ['caches', 'cache'], ['news', 'news'], ['gas', 'gas'], ['quizzes', 'quiz'], ['order_items', 'order_item']]) {
+    assert.equal(singular(p), one, p);
+  }
 });
 
 test('planLink explains every refusal in plain words', async () => {

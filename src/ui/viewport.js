@@ -48,6 +48,20 @@ export function createViewport({ svg, vp, pattern, tables, table }) {
     requestAnimationFrame(step);
   }
 
+  /** How much of the canvas the phone's bottom sheet covers, when it is open. */
+  function sheetCut() {
+    const rail = document.querySelector('.editor:not(.rail-closed) .rail');
+    if (!rail || getComputedStyle(rail).position !== 'absolute') return 0;
+    return Math.max(0, rect().bottom - rail.getBoundingClientRect().top);
+  }
+
+  /** The table with the most links: where a phone opens instead of a tiny overview. */
+  function hub(all) {
+    const deg = new Map(all.map((t) => [t.id, 0]));
+    for (const t of all) for (const c of t.columns) if (c.fk && deg.has(c.fk.tableId) && c.fk.tableId !== t.id) { deg.set(t.id, deg.get(t.id) + 1); deg.set(c.fk.tableId, deg.get(c.fk.tableId) + 1); }
+    return all.reduce((best, t) => (deg.get(t.id) > deg.get(best.id) ? t : best), all[0]);
+  }
+
   /** Fit everything, or only the tables in `ids` (e.g. a table and its neighbours). */
   function fit(animate = true, ids = null) {
     const all = tables();
@@ -57,21 +71,34 @@ export function createViewport({ svg, vp, pattern, tables, table }) {
     if (!b) { set({ x: r.width / 2 - 200, y: 120, k: 1 }); return; }
     const pad = r.width < 600 ? 20 : 72;
     const k = Math.min(1.1, Math.max(MIN_K, Math.min((r.width - pad * 2) / b.w, (r.height - pad * 2) / b.h)));
+    // On a phone, a big design fitted whole is unreadable (cards a few pixels high): the first
+    // view opens on its busiest table at a readable size instead. F still fits everything.
+    if (!animate && !ids && r.width < 600 && k < 0.45 && all.length > 1) {
+      const t = hub(all);
+      const { w, h: hh } = cardSize(t);
+      const kk = Math.min(0.9, (r.width - pad * 2) / w);
+      // Its top sits just below the floating controls (about 130 px down on a phone).
+      set({ k: kk, x: r.width / 2 - (t.x + w / 2) * kk, y: Math.min(r.height / 2 - (t.y + hh / 2) * kk, 144 - t.y * kk) });
+      return;
+    }
     animateTo({ k, x: (r.width - b.w * k) / 2 - b.x * k, y: (r.height - b.h * k) / 2 - b.y * k }, animate);
   }
 
   function centerOnPoint(wx, wy, animate = true) {
     const r = rect();
-    animateTo({ k: st.view.k, x: r.width / 2 - wx * st.view.k, y: r.height / 2 - wy * st.view.k }, animate);
+    const h = r.height - sheetCut();
+    animateTo({ k: st.view.k, x: r.width / 2 - wx * st.view.k, y: h / 2 - wy * st.view.k }, animate);
   }
 
+  /** Centre a table in the part of the canvas that is visible (above the phone's sheet). */
   function centerOn(tableId) {
     const t = table(tableId);
     if (!t) return;
     const r = rect();
+    const h = r.height - sheetCut();
     const { w, h: hh } = cardSize(t);
     const k = Math.max(st.view.k, 0.8);
-    animateTo({ k, x: r.width / 2 - (t.x + w / 2) * k, y: r.height / 2 - (t.y + hh / 2) * k }, true);
+    animateTo({ k, x: r.width / 2 - (t.x + w / 2) * k, y: Math.max(16 - t.y * k, h / 2 - (t.y + hh / 2) * k) }, true);
   }
 
   /** Pan just enough that a table's row (or header) is on screen. */
@@ -87,7 +114,8 @@ export function createViewport({ svg, vp, pattern, tables, table }) {
     let dx = 0, dy = 0;
     const sx0 = v.x + t.x * v.k, sx1 = v.x + (t.x + w) * v.k;
     const sy0 = v.y + top * v.k, sy1 = v.y + bottom * v.k;
-    if (sy1 > r.height - m) dy = r.height - m - sy1; else if (sy0 < m) dy = m - sy0;
+    const floor = r.height - Math.max(m, sheetCut() + 16); // keep it above the phone's sheet
+    if (sy1 > floor) dy = floor - sy1; else if (sy0 < m) dy = m - sy0;
     if (sx1 > r.width - m) dx = Math.max(r.width - m - sx1, m - sx0); else if (sx0 < m) dx = m - sx0;
     if (dx || dy) animateTo({ ...v, x: v.x + dx, y: v.y + dy }, true);
   }

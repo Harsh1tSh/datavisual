@@ -79,6 +79,10 @@ export function applyFix(issue) {
         c.type = refType(rt.columns.find((x) => x.id === c.fk.columnId));
         break;
       }
+      case 'quote-default': c.default = `'${String(c.default).trim().replace(/'/g, "''")}'`; break;
+      case 'no-set-null': c.fk.onDelete = 'cascade'; if (c.fk.onUpdate === 'set null') c.fk.onUpdate = 'no action'; break;
+      case 'no-identity': c.identity = ''; break;
+      case 'not-null': c.nullable = false; break;
       default:
     }
   });

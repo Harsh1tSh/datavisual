@@ -149,7 +149,10 @@ with sync_playwright() as p:
         ctx = b.new_context(viewport={'width': w, 'height': hgt}, color_scheme='dark'); page = ctx.new_page()
         page.goto(URL); page.wait_for_timeout(400)
         page.get_by_text('Open the sample shop').click(); page.wait_for_timeout(1000)
-        page.locator('.cards .card .title').first.click(); page.wait_for_timeout(400)
+        # A phone opens on one table rather than a tiny overview: pick a card that is on screen.
+        i = page.evaluate("""() => [...document.querySelectorAll('.cards .card .title')].findIndex((t) => {
+          const r = t.getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })""")
+        page.locator('.cards .card .title').nth(max(i, 0)).click(); page.wait_for_timeout(400)
         bad = page.evaluate("""() => {
           const out = [], bad = [];
           for (const sel of ['.float.bl', '.legend', '.mm-corner', '.view-ctl', '.focus-bar', '.rail-open']) {

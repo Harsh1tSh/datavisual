@@ -11,23 +11,55 @@ export function refType(c) {
   return normalizeType(c.type).replace(/^serial$/, 'integer').replace(/^bigserial$/, 'bigint').replace(/^smallserial$/, 'smallint');
 }
 
+// Words that are the same in the singular, plurals that aren't made with -s, and the -ie
+// and -che words that the usual -ies / -ches rules would cut wrongly.
+const SAME = new Set(['news', 'series', 'species', 'gas', 'atlas', 'canvas', 'bias', 'alias', 'status', 'data', 'metadata', 'media', 'information', 'equipment', 'feedback', 'sheep', 'fish', 'analytics', 'settings_data']);
+const IRREGULAR = { people: 'person', children: 'child', men: 'man', women: 'woman', mice: 'mouse', geese: 'goose', feet: 'foot', teeth: 'tooth', criteria: 'criterion', indices: 'index', matrices: 'matrix', vertices: 'vertex', analyses: 'analysis', theses: 'thesis', crises: 'crisis' };
+const IE = new Set(['movie', 'cookie', 'zombie', 'rookie', 'calorie', 'brownie', 'selfie', 'pie', 'tie', 'lie', 'hippie', 'genie', 'smoothie', 'freebie', 'newbie', 'auntie', 'sortie', 'prairie', 'goalie', 'veggie', 'hoodie', 'indie', 'pixie', 'birdie', 'eerie', 'die']);
+const CHE = new Set(['cache', 'niche', 'avalanche', 'quiche', 'moustache', 'mustache', 'psyche', 'creche', 'cliche', 'microfiche']);
+
+/** One of something: users → user, movies → movie, categories → category. Only the last word changes. */
 export function singular(name) {
-  if (/ies$/.test(name)) return name.replace(/ies$/, 'y');
-  if (/(ss|us|is)$/.test(name)) return name;
-  if (/(us|ss)es$/.test(name)) return name.replace(/es$/, '');
-  if (/(x|ch|sh|ss)es$/.test(name)) return name.replace(/es$/, '');
-  if (/s$/.test(name)) return name.slice(0, -1);
+  const m = String(name).match(/^(.*?)([^_\s]*)$/);
+  const [pre, w] = [m[1], m[2]];
+  const lw = w.toLowerCase();
+  const out = (x) => pre + x;
+  if (!lw || SAME.has(lw)) return name;
+  if (IRREGULAR[lw]) return out(IRREGULAR[lw]);
+  if (/zzes$/.test(lw) && /quizzes$/.test(lw)) return out(w.slice(0, -3));
+  if (/ies$/.test(lw)) return IE.has(lw.slice(0, -1)) ? out(w.slice(0, -1)) : out(`${w.slice(0, -3)}y`);
+  if (/^uses$/.test(lw)) return out(w.slice(0, -1));
+  if (/[aeiou]uses$/.test(lw)) return out(w.slice(0, -1)); // houses → house, causes → cause
+  if (/uses$/.test(lw)) return out(w.slice(0, -2)); // statuses → status, buses → bus
+  if (/(ss|us|is)$/.test(lw)) return name; // class, status, analysis
+  if (/(alias|bias|atlas|canvas)es$/.test(lw)) return out(w.slice(0, -2));
+  if (/ches$/.test(lw)) return CHE.has(lw.slice(0, -1)) ? out(w.slice(0, -1)) : out(w.slice(0, -2));
+  if (/(ss|sh|x|zz)es$/.test(lw)) return out(w.slice(0, -2));
+  if (/s$/.test(lw)) return out(w.slice(0, -1));
   return name;
+}
+
+const MAX_NAME = 63; // Postgres's limit (MySQL's is 64)
+/** A name cut to the database limit, kept apart from other cut names by a short hash. */
+export function fitName(name) {
+  if (name.length <= MAX_NAME) return name;
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return `${name.slice(0, MAX_NAME - 7)}_${h.toString(36).slice(0, 6)}`;
 }
 
 /** The column other tables should reference: the single-column PK, else the first unique column. */
 export function keyOf(t) {
   const pk = t.columns.filter((c) => c.pk);
   if (pk.length === 1) return pk[0];
-  return t.columns.find((c) => c.unique && !c.nullable) || t.columns.find((c) => c.unique) || null;
+  return t.columns.find((c) => c.unique && !c.nullable) || t.columns.find((c) => c.unique)
+    || t.columns.find((c) => uniqueByIndex(t, c)) || null;
 }
 
-const isKey = (t, c) => (c.pk && t.columns.filter((x) => x.pk).length === 1) || c.unique;
+// A column is a key when it alone is the primary key, or it is unique by itself (also through
+// a unique index on just that column).
+const uniqueByIndex = (t, c) => (t.indexes || []).some((i) => i.unique && !i.where && i.columnIds.length === 1 && i.columnIds[0] === c.id);
+const isKey = (t, c) => (c.pk && t.columns.filter((x) => x.pk).length === 1) || c.unique || uniqueByIndex(t, c);
 
 function freeName(t, base) {
   let n = base, i = 2;
@@ -37,7 +69,7 @@ function freeName(t, base) {
 
 function needKey(t) {
   const k = keyOf(t);
-  if (!k) throw new Error(`${tableLabel(t)} has no primary key or unique column to point at. Add one first.`);
+  if (!k) throw new Error(keyless(t));
   return k;
 }
 
@@ -82,15 +114,27 @@ function addJunction(s, a, b, junctionName) {
   const ka = needKey(a);
   const kb = needKey(b);
   const self = a === b;
-  let name = junctionName || (self ? `${singular(a.name)}_links` : `${singular(a.name)}_${b.name}`);
+  // The junction lives in the first table's schema, or public when that table is external.
+  const schema = a.external ? 'public' : a.schema;
+  const base = fitName(junctionName || (self ? `${singular(a.name)}_links` : `${singular(a.name)}_${b.name}`));
+  let name = base;
   let i = 2;
-  while (s.tables.some((t) => t.name === name && t.schema === a.schema)) name = `${junctionName || `${singular(a.name)}_${b.name}`}_${i++}`;
-  const ca = newColumn({ name: `${singular(a.name)}_${ka.name}`, type: refType(ka), pk: true, nullable: false });
-  const cb = newColumn({ name: self ? `related_${singular(b.name)}_${kb.name}` : `${singular(b.name)}_${kb.name}`, type: refType(kb), pk: true, nullable: false });
+  while (s.tables.some((t) => t.name === name && (t.schema || 'public') === (schema || 'public'))) name = fitName(`${base}_${i++}`);
+  // The two key columns must differ: user ⇄ users, or auth.users ⇄ public.users, would both
+  // give user_id.
+  const aName = fitName(`${singular(a.name)}_${ka.name}`);
+  let bName = fitName(self ? `related_${singular(b.name)}_${kb.name}` : `${singular(b.name)}_${kb.name}`);
+  if (bName === aName) {
+    bName = (a.schema || 'public') !== (b.schema || 'public')
+      ? fitName(`${b.schema || 'public'}_${singular(b.name)}_${kb.name}`)
+      : fitName(`related_${singular(b.name)}_${kb.name}`);
+  }
+  const ca = newColumn({ name: aName, type: refType(ka), pk: true, nullable: false });
+  const cb = newColumn({ name: bName, type: refType(kb), pk: true, nullable: false });
   ca.fk = { tableId: a.id, columnId: ka.id, onDelete: 'cascade', onUpdate: 'no action', name: null };
   cb.fk = { tableId: b.id, columnId: kb.id, onDelete: 'cascade', onUpdate: 'no action', name: null };
   const created = newColumn({ name: 'created_at', type: 'timestamptz', nullable: false, default: 'now()' });
-  const j = newTable({ name, schema: a.external ? 'public' : a.schema, columns: [] });
+  const j = newTable({ name, schema, columns: [] });
   j.columns.push(ca, cb, created);
   // The PK leads with the first column, so index the second for reverse lookups.
   j.indexes.push(newIndex({ columnIds: [cb.id] }));
@@ -136,6 +180,7 @@ export function planLink(s, { fromTableId, fromColumnId, toTableId = null, toCol
   if (!fc) return no('Start the drag from a column’s dot.');
   if (!tt) return no('Drop on a table (or one of its columns) to connect.');
   const tc = toColumnId ? tt.columns.find((c) => c.id === toColumnId) : null;
+  const isList = (c) => /\[\]\s*$/.test(c?.type || '');
 
   let child, childCol, parent, parentCol, action = 'point', columnName = null;
   if (!tc) {
@@ -164,12 +209,16 @@ export function planLink(s, { fromTableId, fromColumnId, toTableId = null, toCol
     if (child.external) return no(`${child.name} is external (managed elsewhere), so DataVisual won't change its columns. Drag the other way: from ${parent.name}.${parentCol.name}… onto your own table.`);
   }
 
+  if (isList(childCol)) return no(`${child.name}.${childCol.name} is a list (${childCol.type}). A foreign key holds one value, so it can't point anywhere. Use a junction table (right-click → Many-to-many) instead.`);
+  if (isList(parentCol)) return no(`${parent.name}.${parentCol.name} is a list (${parentCol.type}), so nothing can point at it.`);
   if (childCol?.fk && childCol.fk.tableId === parent.id && childCol.fk.columnId === parentCol.id) {
     return no(`Already connected: ${child.name}.${childCol.name} → ${parent.name}.${parentCol.name}.`);
   }
   const name = childCol ? childCol.name : columnName;
   const one = action === 'point' && cardinality(child, childCol) === 'one-to-one';
-  const typeNote = childCol && normalizeType(childCol.type) !== refType(parentCol) ? ` (type ${childCol.type} → ${refType(parentCol)})` : '';
+  const retype = childCol && normalizeType(childCol.type) !== refType(parentCol);
+  const cleared = retype && [childCol.identity && 'identity', String(childCol.default || '').trim() && `default ${childCol.default}`].filter(Boolean);
+  const typeNote = retype ? ` (type ${childCol.type} → ${refType(parentCol)}${cleared.length ? `, drops its ${cleared.join(' and ')}` : ''})` : '';
   const replaces = childCol?.fk ? ` Replaces its link to ${s.tables.find((t) => t.id === childCol.fk.tableId)?.name}.` : '';
   const P1 = singular(parent.name);
   const text = action === 'add'
@@ -180,6 +229,10 @@ export function planLink(s, { fromTableId, fromColumnId, toTableId = null, toCol
 
 function point(childT, childC, parentT, parentC) {
   childC.fk = { tableId: parentT.id, columnId: parentC.id, onDelete: childC.fk?.onDelete || 'no action', onUpdate: 'no action', name: childC.fk?.name ?? null };
+  // A linking column takes the key's type. Its old identity or default belonged to the old
+  // type (an identity on a uuid, 'nobody' on a bigint), so they go.
+  if (normalizeType(childC.type) !== refType(parentC)) childC.default = '';
+  childC.identity = '';
   childC.type = refType(parentC);
   const card = cardinality(childT, childC);
   const text = card === 'one-to-one'

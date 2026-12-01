@@ -7,6 +7,11 @@ import { readColumn, readTableConstraint, applyConstraint, readReference, cleanD
 import { clone, emptySchema, newTable, newColumn, newEnum, newIndex, removeTable, removeColumn, authUsersTable } from '../model.js';
 import { alterTableAction } from './alter.js';
 import { doBlock } from './plpgsql.js';
+import { lostFeatures } from './report.js';
+import { withNames, freezeNames } from '../names.js';
+
+/** Give every key and index the name the database gave it, before a rename changes the defaults. */
+const settleNames = (schema) => freezeNames(schema, withNames(schema));
 
 const IGNORE = /^(set|select|begin|commit|start|analyze|vacuum|reset|pragma|use|lock|alter (table|sequence|type|function|schema|view)\s.*\sowner to)\b/i;
 
@@ -48,7 +53,7 @@ export function applySql(schemaIn, sql) {
         if (r.applied) ctx.applied++;
         if (r.dynamic.length) skip(st.text, { category: 'dynamic', dynamic: r.dynamic.map((d) => d.slice(0, 200)) });
         else if (!r.applied && !r.conditional) skip(st.text);
-      } else if (handle(cur, ctx)) ctx.applied++;
+      } else if (handle(cur, ctx)) { ctx.applied++; ctx.notes.push(...lostFeatures(st.text)); }
       else if (!IGNORE.test(st.text)) skip(st.text);
     } catch (err) {
       ctx.skipped.push({ kind: 'Could not read', category: 'error', text: st.text.slice(0, 400), error: err.message });
@@ -110,6 +115,7 @@ function handle(cur, ctx) {
   }
   if (cur.accept('comment', 'on')) return commentOn(cur, ctx);
   if (cur.accept('rename', 'table')) {
+    settleNames(ctx.schema);
     do { const t = needTable(ctx, cur.qname()); cur.expect('to'); t.name = cur.qname().name; } while (cur.acceptPunct(','));
     return true;
   }
@@ -131,6 +137,7 @@ function createTable(cur, ctx) {
     const k = readTableConstraint(cur, name);
     if (k) constraints.push(k);
     else if (cur.at('like')) { cur.captureUntil([]); ctx.notes.push(`${q.name}: LIKE clause not modelled.`); }
+    else if (cur.at('exclude')) { cur.captureUntil([]); ctx.notes.push(`${q.name}: EXCLUDE constraint not modelled; it is left out of the design and its migrations.`); }
     else {
       const r = readColumn(cur, local);
       t.columns.push(r.column);
@@ -269,7 +276,7 @@ function alterTable(cur, ctx) {
   cur.accept('if', 'exists');
   cur.accept('only');
   const t = needTable(ctx, cur.qname());
-  do { alterTableAction(cur, ctx, t, { readColumn, readTableConstraint, applyConstraint, readReference, cleanDefault, importType, needColumn, removeColumn, findTable }); }
+  do { alterTableAction(cur, ctx, t, { readColumn, readTableConstraint, applyConstraint, readReference, cleanDefault, importType, needColumn, removeColumn, findTable, settleNames }); }
   while (cur.acceptPunct(','));
   return true;
 }

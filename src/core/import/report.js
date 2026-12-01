@@ -46,3 +46,32 @@ export function summaryLine(skipped) {
   if (fine.length) parts.push(`${problems ? 'Also kept as written' : 'Every table, column, key and enum was read. Kept as written'}: ${fine.map((g) => g.label).join(', ')}`);
   return parts.join('. ');
 }
+
+// Table features DataVisual reads past but can't keep. Each one found is reported, so nothing
+// is lost without a word.
+const LOST = [
+  [/\bdeferrable\b/i, 'DEFERRABLE (keys are checked at once)'],
+  [/\bmatch\s+(full|partial)\b/i, 'MATCH FULL / PARTIAL on a foreign key'],
+  [/\bnulls\s+not\s+distinct\b/i, 'NULLS NOT DISTINCT'],
+  [/\bnulls\s+(first|last)\b/i, 'NULLS FIRST / LAST in an index'],
+  // Postgres reads a one-column index in either direction, so DESC only matters with several.
+  [/\bcreate\s+(unique\s+)?index\b[^(]*\bon\b[^(]*\(([^()]*,[^()]*)\)/i, 'ASC / DESC column order in an index', (m) => /\b(asc|desc)\b/i.test(m[2])],
+  [/\b\w+_ops\b/i, 'an index operator class'],
+  [/\bcollate\b/i, 'COLLATE'],
+  [/\binherits\s*\(/i, 'INHERITS (inherited columns)'],
+  [/\bpartition\s+by\b/i, 'PARTITION BY'],
+  [/\bunsigned\b/i, 'UNSIGNED'],
+  [/\bon\s+update\s+current_timestamp\b/i, 'ON UPDATE CURRENT_TIMESTAMP'],
+  [/\bfulltext\b/i, 'FULLTEXT index type'],
+  [/\bwithout\s+rowid\b/i, 'WITHOUT ROWID'],
+  [/\)\s*strict\b/i, 'STRICT tables'],
+];
+
+/** The table features a statement uses that the design leaves out, as notes. */
+export function lostFeatures(text) {
+  const code = String(text).replace(/'(?:[^']|'')*'/g, "''").replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  if (!/^\s*(create|alter)\s+(table|unique\s+index|index)\b/i.test(code)) return [];
+  const head = code.trim().split(/\s+/).slice(0, 3).join(' ');
+  return LOST.filter(([re, , more]) => { const m = code.match(re); return !!m && (!more || more(m)); })
+    .map(([, what]) => `${head}…: ${what} is not kept in the design or its migrations.`);
+}

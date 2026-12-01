@@ -15,7 +15,8 @@ export function createCanvas() {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('class', 'canvas');
   svg.setAttribute('role', 'application');
-  svg.setAttribute('aria-label', 'Schema diagram. Drag to pan, scroll to move, Ctrl+scroll to zoom, double-click a name to edit, right-click for actions.');
+  svg.setAttribute('aria-label', 'Schema diagram. Arrow keys move between tables, Up and Down between columns, Enter renames, Delete removes. Drag to pan, Ctrl+scroll to zoom, right-click for actions.');
+  svg.setAttribute('tabindex', '0'); // reachable with Tab, so the diagram works from the keyboard
   svg.innerHTML = `<defs><pattern id="dv-dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle class="grid-dot" cx="1" cy="1" r="1"/></pattern></defs>
     <rect class="bg" width="100%" height="100%" fill="url(#dv-dots)"/>
     <g class="vp"><g class="ghosts"></g><g class="edges"></g><g class="cards"></g><g class="temp"></g></g>`;
@@ -67,14 +68,48 @@ export function createCanvas() {
     VM = new Map(V.map((t) => [t.id, t]));
     svg.classList.toggle('isolating', !!(S.isolate && S.selection.tableId));
     svg.dataset.detail = detailOf();
-    G.ghosts.innerHTML = marks && detailOf() === 'all' ? marks.removedTables.map(ghostSvg).join('') : '';
+    setHtml(G.ghosts, marks && detailOf() === 'all' ? marks.removedTables.map(ghostSvg).join('') : '');
     const hidden = hiddenIds();
-    G.edges.innerHTML = edgesSvg(s, edgeOpts(hidden));
+    setHtml(G.edges, edgesSvg(s, edgeOpts(hidden)));
     // Selected card last, so it is never under another card.
     const order = V.filter((t) => !hidden.has(t.id)).sort((a, b) => (a.id === S.selection.tableId) - (b.id === S.selection.tableId));
-    G.cards.innerHTML = order.map((t) => cardSvg(t, cardOpts(t, marks, focus, enums))).join('');
+    renderCards(order, (t) => cardSvg(t, cardOpts(t, marks, focus, enums)));
     if (!st.view) fit(false);
     emit('rendered');
+  }
+
+  // ---- incremental drawing ------------------------------------------------------------
+  // Big designs: an edit changes one or two cards, so only cards whose markup changed are
+  // rebuilt. The rest keep their DOM nodes (no re-parse, no re-layout).
+  const lastHtml = new WeakMap();
+  function setHtml(el, html) { if (lastHtml.get(el) !== html) { el.innerHTML = html; lastHtml.set(el, html); } }
+  const cardCache = new Map(); // table id → { html, el, cls, tr }
+  function renderCards(order, markup) {
+    const want = [];
+    for (const t of order) {
+      const html = markup(t);
+      let c = cardCache.get(t.id);
+      if (!c || c.html !== html) {
+        const tmp = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        tmp.innerHTML = html;
+        const el = tmp.firstElementChild;
+        if (c?.el.isConnected) c.el.replaceWith(el);
+        c = { html, el, cls: el.getAttribute('class'), tr: el.getAttribute('transform') };
+        cardCache.set(t.id, c);
+      } else {
+        // Hover, drag and drop hints change a card's class or position in place: undo that.
+        if (c.el.getAttribute('class') !== c.cls) c.el.setAttribute('class', c.cls);
+        if (c.el.getAttribute('transform') !== c.tr) c.el.setAttribute('transform', c.tr);
+      }
+      want.push(c.el);
+    }
+    const keep = new Set(want);
+    for (const el of [...G.cards.children]) if (!keep.has(el)) el.remove();
+    let at = G.cards.firstElementChild;
+    for (const el of want) {
+      if (el !== at) G.cards.insertBefore(el, at); else at = at.nextElementSibling;
+    }
+    for (const [id, c] of cardCache) if (!keep.has(c.el)) cardCache.delete(id);
   }
 
   /** Typing in the inspector: redraw only that card and the lines. */
@@ -84,9 +119,12 @@ export function createCanvas() {
     if (!t || !old || detailOf() !== 'all') return render();
     const marks = S.showDiff ? currentPlan(S.project.settings.dialect).marks : null;
     const tmp = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    tmp.innerHTML = cardSvg(t, cardOpts(t, marks, focusSet(), enumNamesOf(S.project.draft)));
-    old.replaceWith(tmp.firstChild);
-    G.edges.innerHTML = edgesSvg(S.project.draft, edgeOpts(hiddenIds()));
+    const html = cardSvg(t, cardOpts(t, marks, focusSet(), enumNamesOf(S.project.draft)));
+    tmp.innerHTML = html;
+    const el = tmp.firstElementChild;
+    old.replaceWith(el);
+    cardCache.set(id, { html, el, cls: el.getAttribute('class'), tr: el.getAttribute('transform') });
+    setHtml(G.edges, edgesSvg(S.project.draft, edgeOpts(hiddenIds())));
     emit('rendered');
   }
 
@@ -100,6 +138,7 @@ export function createCanvas() {
       el.classList.toggle('hot', !!touches || el.classList.contains('sel'));
       el.classList.toggle('dim', !!focus && !touches && !el.classList.contains('sel'));
     }
+    lastHtml.delete(G.edges); // the lines now differ from their markup: redraw them next time
   }
 
   // ---- pointer interaction -------------------------------------------------------------
@@ -147,7 +186,7 @@ export function createCanvas() {
       drag.t.x = Math.round((drag.ox + dx) / SNAP) * SNAP;
       drag.t.y = Math.round((drag.oy + dy) / SNAP) * SNAP;
       drag.el.setAttribute('transform', `translate(${drag.t.x},${drag.t.y})`);
-      G.edges.innerHTML = edgesSvg(S.project.draft, edgeOpts(hiddenIds()));
+      setHtml(G.edges, edgesSvg(S.project.draft, edgeOpts(hiddenIds())));
     } else if (drag.kind === 'link') {
       const p = toWorld(e.clientX, e.clientY);
       const t = vt(drag.tableId);

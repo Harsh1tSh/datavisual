@@ -132,15 +132,127 @@ export function removeTable(s, tableId) {
   for (const t of s.tables) for (const c of t.columns) if (c.fk?.tableId === tableId) c.fk = null;
 }
 
-/** Remove a column, its FKs in and out, and its index memberships. Mutates s. */
+/**
+ * Remove a column, its FKs in and out, and everything the database drops along with it:
+ * every index that includes it (a composite unique is never silently narrowed to the other
+ * columns), and checks or partial-index conditions that name it. Mutates s.
+ * Returns what else went, so the caller can say so.
+ */
 export function removeColumn(s, tableId, columnId) {
   const t = tableById(s, tableId);
-  if (!t) return;
+  if (!t) return { indexes: [], checks: [] };
+  const c0 = t.columns.find((c) => c.id === columnId);
   t.columns = t.columns.filter((c) => c.id !== columnId);
-  t.indexes = t.indexes
-    .map((i) => ({ ...i, columnIds: i.columnIds.filter((id) => id !== columnId) }))
-    .filter((i) => i.columnIds.length);
+  const goneIx = t.indexes.filter((i) => i.columnIds.includes(columnId) || (c0 && i.where && exprUses(i.where, c0.name)));
+  t.indexes = t.indexes.filter((i) => !goneIx.includes(i));
+  const goneK = (t.checks || []).filter((k) => c0 && exprUses(k.expr, c0.name));
+  t.checks = (t.checks || []).filter((k) => !goneK.includes(k));
   for (const o of s.tables) for (const c of o.columns) if (c.fk?.columnId === columnId) c.fk = null;
+  return { indexes: goneIx, checks: goneK };
+}
+
+// ---- expressions (CHECK conditions, partial-index filters) -------------------------
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const identRe = (name) => new RegExp(`(^|[^\\w."$])(${esc(name)}|"${esc(name).replace(/"/g, '""')}")(?![\\w"$])`, 'g');
+/** Apply fn to the parts of an SQL expression outside string literals. */
+const outsideStrings = (expr, fn) => String(expr ?? '').split(/('(?:[^']|'')*')/).map((part, i) => (i % 2 ? part : fn(part))).join('');
+
+/** Does the SQL expression name this column? String literals don't count. */
+export function exprUses(expr, name) {
+  if (!name) return false;
+  let hit = false;
+  outsideStrings(expr, (part) => { if (identRe(name).test(part)) hit = true; return part; });
+  return hit;
+}
+
+/** The expression with one column name replaced (quoted when it needs to be). */
+export function renameInExpr(expr, from, to) {
+  const repl = /^[a-z_][a-z0-9_]*$/.test(to) ? to : `"${to.replace(/"/g, '""')}"`;
+  return outsideStrings(expr, (part) => part.replace(identRe(from), (_, pre) => `${pre}${repl}`));
+}
+
+/** tableId → (columnId → name), taken before an edit so renames can be found after it. */
+export function columnNames(s) {
+  return new Map(s.tables.map((t) => [t.id, new Map(t.columns.map((c) => [c.id, c.name]))]));
+}
+
+/**
+ * After an edit: every renamed column is renamed inside its table's checks and partial-index
+ * conditions too, as the database itself does. Mutates s.
+ */
+export function followRenames(s, before) {
+  for (const t of s.tables) {
+    const was = before.get(t.id);
+    if (!was) continue;
+    for (const c of t.columns) {
+      const old = was.get(c.id);
+      if (old === undefined || old === c.name || !c.name) continue;
+      for (const k of t.checks || []) k.expr = renameInExpr(k.expr, old, c.name);
+      for (const i of t.indexes) if (i.where) i.where = renameInExpr(i.where, old, c.name);
+    }
+  }
+}
+
+// ---- enum values ----------------------------------------------------------------------
+
+/**
+ * A stable key per enum value, so renaming a value is a rename and not remove + add.
+ * Enums without keys (older projects) use the value itself.
+ */
+export function enumValueIds(e) {
+  return Array.isArray(e.valueKeys) && e.valueKeys.length === e.values.length && e.valueKeys.every((k) => typeof k === 'string')
+    ? e.valueKeys : e.values.map((v) => `v:${v}`);
+}
+
+/** Give an enum value keys before editing it. Mutates e. */
+export function ensureValueKeys(e) {
+  e.valueKeys = enumValueIds(e).slice();
+  return e;
+}
+
+// ---- merging an imported schema into a design ---------------------------------------
+
+/**
+ * Add the tables and enums of `incoming` that the design doesn't have yet. A table the design
+ * already has (same schema and name) is kept as it is, and links in the new tables that
+ * pointed at the imported copy are pointed at the design's table instead (matched by column
+ * name). A link whose column can't be found is removed and reported. Mutates draft.
+ */
+export function mergeSchema(draft, incoming) {
+  const key = (t) => `${t.schema || 'public'}.${t.name}`;
+  const known = new Map(draft.tables.map((t) => [key(t), t]));
+  const tableMap = new Map(); // imported table id → design table
+  const fresh = [];
+  for (const t of incoming.tables) {
+    const have = known.get(key(t));
+    if (have) tableMap.set(t.id, have);
+    else { fresh.push(t); known.set(key(t), t); tableMap.set(t.id, t); }
+  }
+  const unlinked = [];
+  for (const t of fresh) {
+    for (const c of t.columns) {
+      if (!c.fk) continue;
+      const srcT = incoming.tables.find((x) => x.id === c.fk.tableId);
+      const target = tableMap.get(c.fk.tableId);
+      if (!srcT || !target) { unlinked.push(`${t.name}.${c.name}`); c.fk = null; continue; }
+      if (target === srcT) continue; // pointing at another new table: ids are already right
+      const srcC = srcT.columns.find((x) => x.id === c.fk.columnId);
+      const tc = srcC && target.columns.find((x) => x.name === srcC.name);
+      if (!tc) { unlinked.push(`${t.name}.${c.name}`); c.fk = null; continue; }
+      c.fk = { ...c.fk, tableId: target.id, columnId: tc.id };
+    }
+  }
+  // Ids must stay unique across the design.
+  const ids = new Set(draft.tables.flatMap((t) => [t.id, ...t.columns.map((c) => c.id), ...t.indexes.map((i) => i.id), ...(t.checks || []).map((k) => k.id)]));
+  for (const t of fresh) {
+    const clash = [t.id, ...t.columns.map((c) => c.id)].some((id) => ids.has(id));
+    if (clash) throw new Error('These tables are already in the design under the same ids.');
+  }
+  draft.tables.push(...fresh);
+  const enums = [];
+  for (const e of incoming.enums) if (!draft.enums.some((x) => x.name === e.name && (x.schema || 'public') === (e.schema || 'public'))) { draft.enums.push(e); enums.push(e); }
+  return { tables: fresh, enums, kept: incoming.tables.length - fresh.length, unlinked };
 }
 
 /** Rename an enum and every column type that names it. Mutates s. */
@@ -156,6 +268,14 @@ export function renameEnum(s, enumId, newName) {
       else if (c.type === `${before}[]`) c.type = `${after}[]`;
     }
   }
+}
+
+/** In words: what else went with a column (from removeColumn's result), or ''. */
+export function alsoRemoved(gone, t) {
+  const bits = [];
+  for (const i of gone.indexes) bits.push(`${i.unique ? 'unique ' : ''}${i.columnIds.length > 1 ? `${i.columnIds.length}-column ` : ''}index ${i.name || ''}`.replace(/ $/, ''));
+  for (const k of gone.checks) bits.push(`check ${k.name || `(${k.expr})`}`);
+  return bits.length ? ` It also removed ${bits.join(', ')}${t ? ` from ${t.name}` : ''}, which used it.` : '';
 }
 
 /** A name not already used by another table in the same schema. */

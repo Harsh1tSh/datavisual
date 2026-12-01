@@ -1,9 +1,9 @@
 // Changes: the live diff against the last version, its SQL per database, and Save version.
 
-import { S, edit, select, emit, currentPlan, changed, flush } from '../state.js';
+import { S, edit, select, emit, currentPlan, currentLint, changed, flush } from '../state.js';
 import { h, fill, icon, highlightSql, copy, download, toast } from '../dom.js';
 import { DIALECTS, migrationFile, fileName, suggestName } from '../../core/sqlgen.js';
-import { saveVersion, lastSnapshot } from '../../core/project.js';
+import { saveVersion, lastSnapshot, versionFileName } from '../../core/project.js';
 import { clone } from '../../core/model.js';
 
 let draftName = null;
@@ -31,7 +31,7 @@ export function renderChanges(body, ctx) {
   const suggested = suggestName(plan.ops);
   const name = draftName ?? suggested;
   const now = new Date();
-  const fname = () => fileName({ n, name: nameIn.value || suggested, createdAt: now.toISOString() }, p.settings.fileNaming);
+  const fname = () => fileName({ n, name: nameIn.value || suggested, createdAt: now.toISOString() }, p.settings.fileNaming, p.versions);
 
   const counts = { add: 0, chg: 0, del: 0 };
   for (const op of plan.ops) counts[GLYPH(op)[0]]++;
@@ -40,11 +40,17 @@ export function renderChanges(body, ctx) {
   const fnameEl = h('div', { class: 'filename' });
   const nameIn = h('input', { class: 'input', value: name, 'aria-label': 'Version name', spellcheck: 'false', onInput: (e) => { draftName = e.target.value; fnameEl.textContent = fname(); } });
   fnameEl.textContent = fname();
+  // Errors make SQL that can't run: they must be fixed first. Warnings only need a tick.
+  const errors = currentLint().filter((i) => i.level === 'error');
   let reviewed = !risky.length;
-  const saveBtn = h('button', { class: 'btn primary', disabled: !reviewed, onClick: doSave }, `Save version ${n}`);
+  const saveBtn = h('button', { class: 'btn primary', disabled: !reviewed || errors.length > 0, onClick: doSave }, `Save version ${n}`);
+  const blocked = errors.length ? h('div', { class: 'review blocked', role: 'alert' },
+    h('span', {}, h('b', {}, `${errors.length} problem${errors.length > 1 ? 's' : ''} would make this migration fail: `),
+      errors.slice(0, 3).map((i) => i.text).join('; '), errors.length > 3 ? '…' : '', '. '),
+    h('button', { class: 'btn sm', onClick: () => ctx.showPanel('doctor', true) }, 'Show in Doctor')) : null;
 
   const review = risky.length ? h('label', { class: 'review' },
-    h('input', { type: 'checkbox', onChange: (e) => { reviewed = e.target.checked; saveBtn.disabled = !reviewed; } }),
+    h('input', { type: 'checkbox', onChange: (e) => { reviewed = e.target.checked; saveBtn.disabled = !reviewed || errors.length > 0; } }),
     h('span', {}, h('b', {}, `${risky.length} change${risky.length > 1 ? 's' : ''} can lose data or fail on existing rows.`), ' I have read them (marked below) and want to save anyway.')) : null;
 
   const ops = h('ul', { class: 'ops' }, ...plan.ops.map((op) => {
@@ -69,7 +75,7 @@ export function renderChanges(body, ctx) {
     h('div', { class: 'save-box' },
       h('label', { class: 'label' }, `Save as version ${n}`),
       h('div', { class: 'row', style: { marginTop: 0 } }, nameIn, saveBtn),
-      fnameEl, review),
+      fnameEl, blocked, review),
     h('h3', {}, `What changes · ${plan.ops.length}`,
       h('button', { class: 'btn sm ghost danger', html: `${icon('undo')}Discard`, title: 'Go back to the last saved version (undoable)', onClick: () => {
         const snap = clone(lastSnapshot(p));
@@ -83,13 +89,14 @@ export function renderChanges(body, ctx) {
     h('pre', { class: 'code', html: highlightSql(file) }));
 
   async function doSave() {
+    if (currentLint().some((i) => i.level === 'error')) return;
     const vname = (nameIn.value || suggested).trim();
     const v = saveVersion(p, vname, new Date());
     draftName = null;
     changed({ structural: true });
     await flush();
     const f = v.files[p.settings.dialect];
-    const fn = fileName(v, p.settings.fileNaming);
+    const fn = versionFileName(p, v);
     toast(h('span', {}, `Saved version ${v.n} · `, h('span', { class: 'mono' }, fn)), {
       timeout: 9000,
       actions: [

@@ -10,12 +10,13 @@ import { renderInspector } from './panels/inspector.js';
 import { renderChanges } from './panels/changes.js';
 import { renderVersions } from './panels/versions.js';
 import { renderDoctor } from './panels/doctor.js';
-import { openImport, exportMenu } from './dialogs.js';
+import { openImport, exportMenu, dialogOpen } from './dialogs.js';
 import { attachCanvasEditing } from './canvas-edit.js';
 import { createMinimap } from './minimap.js';
 import { ICONS } from './render-svg.js';
 import { DETAILS, detailOf, relayoutView } from './view.js';
 import { createFocusBar } from './focus-bar.js';
+import { arrowNav } from './keynav.js';
 
 const PANELS = { inspect: renderInspector, changes: renderChanges, versions: renderVersions, doctor: renderDoctor };
 
@@ -37,6 +38,20 @@ export function renderEditor(root) {
   diffBtn.style.color = 'var(--accent)';
   const nameIn = h('input', { class: 'pname', value: p.name, 'aria-label': 'Project name', onChange: (e) => { p.name = e.target.value.trim() || 'Untitled project'; document.title = `${p.name} · DataVisual`; changed({ source: 'name' }); } });
 
+  // Small screens: the actions the top bar has no room for live in one menu.
+  const moreBtn = h('button', { class: 'btn ghost icon show-sm more-btn', 'aria-label': 'More actions', title: 'More actions', html: icon('more'), onClick: (e) => {
+    const at = e.currentTarget;
+    openMenu(at, [
+      { label: 'Undo', icon: 'undo', disabled: !canUndo(), run: undo },
+      { label: 'Redo', icon: 'redo', disabled: !canRedo(), run: redo },
+      '-',
+      { label: 'Find a table', icon: 'search', run: () => openPalette() },
+      { label: 'Import SQL', icon: 'upload', run: () => openImport('sql', { into: true }) },
+      { label: 'Export…', icon: 'download', run: () => exportMenu(at, canvas) },
+      '-',
+      { label: 'Light or dark theme', icon: 'sun', run: toggleTheme },
+    ]);
+  } });
   const top = h('header', { class: 'topbar' },
     h('div', { class: 'crumb' },
       h('a', { href: '#/', title: 'All projects', html: `${LOGO}<span class="hide-sm">Projects</span>` }),
@@ -49,9 +64,12 @@ export function renderEditor(root) {
       h('button', { class: 'btn ghost', title: 'Import SQL into this design', html: `${icon('upload')}<span>Import</span>`, onClick: () => openImport('sql', { into: true }) }),
       h('button', { class: 'btn ghost', html: `${icon('download')}<span>Export</span>`, onClick: (e) => exportMenu(e.currentTarget, canvas) }),
       h('button', { class: 'btn ghost icon', 'aria-label': 'Toggle theme', html: icon('sun'), onClick: toggleTheme })),
-    h('button', { class: 'btn', html: `${icon('plus')}<span class="hide-sm">Table</span>`, title: 'Add a table (N)', onClick: () => addTable() }),
+    h('button', { class: 'btn', html: `${icon('plus')}<span class="hide-sm">Table</span>`, title: 'Add a table (N)', 'aria-label': 'Add a table', onClick: () => addTable() }),
+    moreBtn,
     saveBtn);
 
+  // Spoken status for keyboard and screen-reader users (only what the user just did).
+  const srStatus = h('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
   const empty = h('div', { class: 'empty' }, h('div', { class: 'empty-card' },
     h('h2', {}, 'An empty drafting table'),
     h('p', {}, 'Nothing here touches a database. Sketch freely; save a version when you want a migration.'),
@@ -86,7 +104,7 @@ export function renderEditor(root) {
   // One row across the top: detail switch, then the focus bar, then (panel closed) Details.
   // It wraps instead of overlapping when the canvas is narrow.
   const topRow = h('div', { class: 'top-row' }, h('div', { class: 'float view-ctl' }, detailSeg, schemaPick), focusBar.el);
-  const wrap = h('div', { class: 'canvas-wrap' }, canvas.el, empty, topRow,
+  const wrap = h('div', { class: 'canvas-wrap' }, canvas.el, srStatus, empty, topRow,
     h('div', { class: 'float bl' },
       h('button', { class: 'btn ghost sm icon', 'aria-label': 'Zoom out', html: icon('zoomOut'), onClick: () => canvas.zoomBy(1 / 1.2) }),
       zoomVal,
@@ -138,7 +156,7 @@ export function renderEditor(root) {
   function renderTabs() {
     const plan = currentPlan(p.settings.dialect);
     const lint = currentLint();
-    const warns = lint.filter((i) => i.level === 'warn').length;
+    const warns = lint.filter((i) => i.level !== 'info').length;
     const def = [
       ['inspect', 'inspect', 'Inspect', null],
       ['changes', 'diff', 'Changes', plan.ops.length ? { n: plan.ops.length, warn: plan.warnings.length } : null],
@@ -203,8 +221,11 @@ export function renderEditor(root) {
   }
 
   // ---- events ----------------------------------------------------------------------
+  const phone = () => matchMedia('(max-width: 860px)').matches;
   const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
   const onKey = (e) => {
+    // A dialog owns the keyboard: Delete, N and the rest must never act on the canvas behind it.
+    if (dialogOpen()) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'z' && !typing(e)) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && e.key.toLowerCase() === 'y' && !typing(e)) { e.preventDefault(); redo(); return; }
@@ -215,6 +236,10 @@ export function renderEditor(root) {
     else if (e.key === 'f' || e.key === 'F') canvas.fit();
     else if (e.key === '/') { e.preventDefault(); openPalette(); }
     else if (e.key === 'Escape') select(null);
+    else if (/^Arrow/.test(e.key) && (document.activeElement === canvas.el || document.activeElement === document.body)) {
+      e.preventDefault();
+      arrowNav(e, p.draft.tables.filter((t) => !S.schemaFilter || (t.schema || 'public') === S.schemaFilter), (msg) => { srStatus.textContent = msg; });
+    }
     else if (e.key === ']') setRail(shell.classList.contains('rail-closed'));
     else if ((e.key === 'Enter' || e.key === 'F2') && S.selection.tableId) { e.preventDefault(); emit('rename-selection'); }
     else if (e.key === 'c' && S.selection.tableId) { e.preventDefault(); emit('add-column', { tableId: S.selection.tableId }); }
@@ -224,7 +249,14 @@ export function renderEditor(root) {
 
   const offs = [
     on('change', (d) => { refreshChrome(); if (!(d.source && d.source === S.panel)) PANELS[S.panel](railBody, { canvas, showPanel, passive: true }); }),
-    on('select', () => { if (S.panel !== 'inspect' && S.selection.tableId) S.panel = 'inspect'; if (S.selection.tableId && !railHidden) shell.classList.remove('rail-closed'); showPanel(S.panel); }),
+    on('select', () => {
+      if (S.panel !== 'inspect' && S.selection.tableId) S.panel = 'inspect';
+      if (S.selection.tableId && !railHidden) shell.classList.remove('rail-closed');
+      showPanel(S.panel);
+      // On a phone the sheet slides up over the canvas: move the table above it.
+      const tid = S.selection.tableId;
+      if (tid && phone()) setTimeout(() => emit('reveal', { tableId: tid, columnId: S.selection.columnId }), 220);
+    }),
     on('saving', () => { saveState.classList.toggle('busy', S.saving); saveState.lastChild.textContent = S.saving ? 'Saving…' : 'Saved'; }),
     on('view', ({ k }) => { zoomVal.textContent = `${Math.round(k * 100)}%`; }),
     on('undo', undo),

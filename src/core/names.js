@@ -20,13 +20,21 @@ export function defaultIndexName(t, columnNames, unique) {
 export function withNames(schema) {
   const s = clone(schema);
   const taken = new Set();
+  // Like Postgres: a taken name gets 1, 2, 3… appended (t_col_idx, t_col_idx1…).
   const claim = (name) => {
-    let n = name, i = 2;
-    while (taken.has(n)) n = cut(`${name.slice(0, MAX_IDENT - 3)}${i++}`);
+    let n = name, i = 1;
+    while (taken.has(n)) { const sfx = String(i++); n = `${name.slice(0, MAX_IDENT - sfx.length)}${sfx}`; }
     taken.add(n);
     return n;
   };
-  // Existing names are claimed first so new defaults never collide with them.
+  // Existing names are claimed first so new defaults never collide with them. Table names
+  // count too: Postgres keeps tables and indexes in one namespace, so a table called
+  // a_pkey would clash with table a's primary key.
+  for (const t of s.tables) {
+    taken.add(t.name);
+    // Every database makes key and identity columns NOT NULL whatever the design says.
+    for (const c of t.columns) if (c.pk || c.identity) c.nullable = false;
+  }
   for (const t of s.tables) {
     if (t.pkName) taken.add(t.pkName);
     for (const c of t.columns) {

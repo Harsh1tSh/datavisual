@@ -119,6 +119,12 @@ It finds missing primary keys, foreign keys without an index, foreign keys whose
 doesn't match, Supabase tables with row-level security off, `json` instead of `jsonb`,
 timestamps without a time zone, and naming problems. Most have a one-click fix.
 
+Problems that would make the migration fail are marked **Must fix before saving**, and
+**Save version** waits until they are gone: two tables or columns with one name, an empty
+name, a misspelled type, a text default without quotes (`active` instead of `'active'`), a
+link to half of a two-column key or to a column that isn't unique, `on delete set null` on a
+required column, an identity column that isn't an integer, and a database's size limits.
+
 ![The Doctor panel listing problems such as "events has no primary key" with fix buttons](docs/screenshots/doctor.png)
 
 ### Reading the diagram
@@ -144,13 +150,18 @@ theme too:
 ![The same diagram in the light theme](docs/screenshots/canvas-light.png)
 
 Shortcuts: `N` new table · `C` add column · `Enter`/`F2` rename · `Ctrl K` find · `F` fit ·
-`Ctrl Z` / `Ctrl Shift Z` undo / redo · `Delete` remove the selection.
+`Ctrl Z` / `Ctrl Shift Z` undo / redo · `Delete` remove the selection. `Tab` reaches the
+diagram: arrow keys move between tables, `↑`/`↓` through a table's columns, and each move is
+read out to screen readers. Shortcuts never act while a dialog is open.
+
+On a phone, the actions the top bar has no room for (undo, find, import, export, theme) are
+under **⋯**, and a large design opens on its busiest table rather than a tiny overview.
 
 ## Each database gets its own rules
 
 | | Postgres and Supabase | MySQL / MariaDB | SQLite |
 | --- | --- | --- | --- |
-| Enums | `CREATE TYPE`. Removing a value rebuilds the type and converts the columns. | Inline `ENUM(…)` | `TEXT` + `CHECK` |
+| Enums | `CREATE TYPE`. Renaming a value writes `RENAME VALUE`; removing or reordering values rebuilds the type and converts the columns. | Inline `ENUM(…)`; a renamed value's rows are moved to the new spelling | `TEXT` + `CHECK`; renamed values are rewritten as the table is copied |
 | Changing a column | `ALTER COLUMN` | `MODIFY COLUMN` with the full definition. `text` becomes `varchar(255)` before it gets a key. | Table rebuild: create, copy, drop, rename |
 | Transactions | Yes (optional `BEGIN`/`COMMIT`) | No; the file warns you | Yes; pragmas stay outside |
 
@@ -159,7 +170,13 @@ Shortcuts: `N` new table · `C` add column · `Enter`/`F2` rename · `Ctrl K` fi
 - **Renames stay renames.** Every table, column and enum has a stable ID, so renaming
   `email` writes `RENAME COLUMN`, never a drop and re-add that would lose data.
 - **Constraint names are remembered.** Postgres keeps `orders_pkey` even after `orders` is
-  renamed, so later changes use the name the database really has.
+  renamed, so later changes use the name the database really has. This holds for imported
+  migrations too: a rename in an old file keeps the names the database gave before it.
+- **Statements run in an order that works.** Drops run before anything that reuses a name;
+  swapped names go through a temporary name; foreign keys and checks are dropped and added
+  back around a key or type change; unique keys exist before the foreign keys that need them.
+- **External means "not mine".** Ticking *External* on a table stops DataVisual managing it.
+  It never writes `DROP TABLE` for it.
 - **Saved files never change.** A version's SQL is stored, not regenerated, so a file you've
   already run stays exactly as it was.
 
@@ -199,7 +216,8 @@ in your browser.
 
 | What happens | What you'll see |
 | --- | --- |
-| The same project is open in two tabs | The other tab says the project changed elsewhere and offers **Reload**, which shows the newer version without overwriting it. |
+| The same project is open in two tabs | A tab with no edits of its own switches to the newer version. A tab that has edits never saves over newer work: it offers **Show newer version** or **Keep mine as a copy**. |
+| A project can't be opened or drawn | You're offered a backup download; other projects still list on the home page. |
 | Storage is blocked (some private windows) | The app still works and tells you projects only last until the tab closes; download a backup. |
 | A new version of the app is published while you have it open | A **Reload** prompt. Your work is saved first. |
 | No internet | After your first visit the app opens offline. |
@@ -227,7 +245,7 @@ Serve the folder as it is, with no build command.
 Real databases are the judge: generated SQL is run, read back, and compared with the design.
 
 ```sh
-node --test "tests/**/*.test.mjs"                  # 82 unit and database tests
+node --test "tests/**/*.test.mjs"                  # unit and database tests (incl. tests/pg/scenarios: version 1 → rows → version 2)
 cd tests/pg && npm install                         # once: PGlite (Postgres in WebAssembly), dev-only
 python -m http.server 5173                         # browser suites need the app served
 python -I -X utf8 tests/e2e/security_e2e.py        # hostile SQL and backups, CSP, framing
@@ -235,6 +253,7 @@ python -I -X utf8 tests/e2e/visitor_e2e.py         # two tabs, blocked storage, 
 python -I -X utf8 tests/e2e/showcase_e2e.py        # upload the sample; stop the server; still opens
 python -I -X utf8 tests/e2e/interactions_e2e.py    # corner buttons, add column, type picker, connect hints
 python -I -X utf8 tests/e2e/ergonomics_e2e.py      # clicks per task; no overlapping panels at 7 screen sizes
+python -I -X utf8 tests/e2e/regressions_e2e.py     # import-into twice, dialogs own the keyboard, damaged backups, phone menu
 node tests/e2e/make-fixture.mjs && python -I -X utf8 tests/e2e/browser_e2e.py
 node tests/pg/make-expectations.mjs tests/e2e/.fixture && python -I -X utf8 tests/e2e/imports_e2e.py
 python -I -X utf8 tests/e2e/screenshots.py         # regenerates the pictures in this README

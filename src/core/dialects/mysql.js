@@ -1,10 +1,10 @@
 // MySQL 8 / MariaDB 10.5+ rules. No schemas, inline ENUM types, MODIFY COLUMN with the full
 // definition, and DDL that is NOT transactional (a failed file can stop halfway).
 
-import { makeQuoter, sqlString, enumOfType, columnsUsingEnum, literalOf, knownDefault, block } from './common.js';
+import { makeQuoter, mysqlString as sqlString, enumOfType, columnsUsingEnum, literalOf, knownDefault, block, MYSQL_RESERVED } from './common.js';
 import { normalizeType } from '../types.js';
 
-const q = makeQuoter('`');
+const q = makeQuoter('`', '`', MYSQL_RESERVED);
 
 /** Columns that MySQL must index, so TEXT can't be used for them. */
 function keyedColumnIds(schema) {
@@ -72,18 +72,25 @@ function mapDefault(c, type, notes) {
   if (k === 'uuid') return '(uuid())';
   const lit = literalOf(d);
   const needsParens = /^(text|json|longblob)/.test(type);
+  // Postgres keeps backslashes in strings as they are; MySQL reads them as escapes.
+  if (lit?.kind === 'string') lit.sql = lit.sql.replace(/\\/g, '\\\\');
   if (lit) return needsParens && lit.kind !== 'null' ? `(${lit.sql})` : lit.sql;
   notes.push(`${c.name}: default \`${d}\` copied as written; check MySQL supports it.`);
   return `(${d})`;
 }
 
-function columnDef(ctx, c, notes) {
+const isAuto = (c) => !!c.identity || /serial$/.test(normalizeType(c.type));
+
+function columnDef(ctx, c, notes, t = null) {
   const type = mapType(ctx, c, notes);
   let s = `${q(c.name)} ${type}`;
   if (!c.nullable) s += ' not null';
   const def = mapDefault(c, type, notes);
   if (def) s += ` default ${def}`;
-  if (c.identity || /serial$/.test(normalizeType(c.type))) s += ' auto_increment';
+  // MySQL allows one auto_increment column per table, and only on an integer.
+  const first = t ? t.columns.find(isAuto) : c;
+  if (isAuto(c) && first?.id === c.id && /int$/.test(type)) s += ' auto_increment';
+  else if (isAuto(c)) notes.push(`${c.name}: MySQL allows one auto-increment integer column per table, so this one is a plain ${type}.`);
   if (c.comment) s += ` comment ${sqlString(c.comment)}`;
   return s;
 }
@@ -92,9 +99,14 @@ const prefixed = (ctx, t, c) => (/^(text|longblob)/.test(mapType(ctx, c, [])) ? 
 
 function createTableSql(ctx, t, notes) {
   if (t.schema && t.schema !== 'public') notes.push(`MySQL has no schemas: ${t.schema}.${t.name} is created as ${t.name}.`);
-  const lines = t.columns.map((c) => '  ' + columnDef(ctx, c, notes));
+  const lines = t.columns.map((c) => '  ' + columnDef(ctx, c, notes, t));
   const pk = t.columns.filter((c) => c.pk);
   if (pk.length) lines.push(`  primary key (${pk.map((c) => q(c.name)).join(', ')})`);
+  // The auto-increment column must lead an index; add one when the key doesn't start with it.
+  const auto = t.columns.find(isAuto);
+  if (auto && /int$/.test(mapType(ctx, auto, [])) && pk[0]?.id !== auto.id && !t.indexes.some((i) => i.columnIds[0] === auto.id)) {
+    lines.push(`  key ${q(`${t.name}_${auto.name}_ai`.slice(0, 64))} (${q(auto.name)})`);
+  }
   for (const c of t.columns) if (c.unique) lines.push(`  unique key ${q(c.uniqueName)} (${q(c.name)})`);
   for (const k of t.checks || []) lines.push(`  constraint ${q(k.name)} check (${k.expr})`);
   return `create table ${q(t.name)} (\n${lines.join(',\n')}\n)${t.comment ? ` comment = ${sqlString(t.comment)}` : ''};`;
@@ -125,20 +137,36 @@ function render(ops, ctx0) {
     if (t && created.has(t.id) && !['table.create', 'fk.add', 'index.create'].includes(op.op)) continue;
     switch (op.op) {
       case 'enum.create': case 'enum.rename': case 'enum.drop': continue; // enums live inline on columns
-      case 'enum.addValue': case 'enum.removeValue': {
+      case 'enum.addValue': case 'enum.removeValue': case 'enum.renameValue': case 'enum.reorder': {
         if (enumDone.has(op.enum.id)) continue;
         enumDone.add(op.enum.id);
+        // Renamed values: widen the column to hold old and new, move the rows, then narrow.
+        const renames = ops.filter((o) => o.op === 'enum.renameValue' && o.enum.id === op.enum.id);
+        const prevEnum = ctx.prev.enums.find((x) => x.id === op.enum.id);
         // Runs before renames, so address tables and columns by their previous names.
         for (const { table, column } of columnsUsingEnum(ctx.next, op.enum)) {
           const pt = ctx.prev.tables.find((x) => x.id === table.id);
           const pc = pt?.columns.find((x) => x.id === column.id);
           if (!pc) continue;
-          sql.push(`alter table ${q(pt.name)} modify column ${columnDef(ctx, { ...column, name: pc.name }, notes)};`);
+          if (renames.length && prevEnum && !enumOfType(ctx.next, column.type).isArray) {
+            const both = [...new Set([...prevEnum.values, ...op.enum.values])];
+            sql.push(`alter table ${q(pt.name)} modify column ${q(pc.name)} enum(${both.map(sqlString).join(', ')})${column.nullable ? '' : ' not null'};`);
+            for (const r of renames) sql.push(`update ${q(pt.name)} set ${q(pc.name)} = ${sqlString(r.to)} where ${q(pc.name)} = ${sqlString(r.from)};`);
+          }
+          sql.push(`alter table ${q(pt.name)} modify column ${columnDef(ctx, { ...column, name: pc.name }, notes, table)};`);
         }
         break;
       }
-      case 'fk.drop': if (dropped.has(t.id)) continue; sql = [`alter table ${tn} drop foreign key ${q(op.name)};`]; break;
-      case 'check.drop': sql = [`alter table ${tn} drop check ${q(op.check.name)};`]; notes.push('MariaDB uses DROP CONSTRAINT instead of DROP CHECK.'); break;
+      case 'fk.drop':
+        // A key to an external table (auth.users) was never created here.
+        if (op.refExternal) continue;
+        // A dropped table takes its keys along, unless the table it points at is also being
+        // dropped (in a cycle, each table's key would block the other's drop).
+        if (dropped.has(t.id) && !op.refDropped) continue;
+        sql = [`alter table ${tn} drop foreign key ${q(op.name)};`];
+        break;
+      // DROP CONSTRAINT works on MySQL 8.0.19+ and on MariaDB (which has no DROP CHECK).
+      case 'check.drop': sql = [`alter table ${tn} drop constraint ${q(op.check.name)};`]; break;
       case 'index.drop': sql = [`drop index ${q(op.index.name)} on ${tn};`]; break;
       case 'table.rename':
         if (op.from.name !== op.to.name) sql = [`rename table ${q(op.from.name)} to ${q(op.to.name)};`];
@@ -155,8 +183,15 @@ function render(ops, ctx0) {
           : `alter table ${tn} add constraint ${q(op.name)} unique (${prefixed(ctx, t, op.column)});`);
         break;
       }
-      case 'column.add': fullDef.add(op.column.id); sql = [`alter table ${tn} add column ${columnDef(ctx, op.column, notes)};`]; break;
-      case 'column.alter': fullDef.add(op.to.id); sql = [`alter table ${tn} modify column ${columnDef(ctx, op.to, notes)};`]; break;
+      case 'column.add': {
+        fullDef.add(op.column.id);
+        const def = columnDef(ctx, op.column, notes, t);
+        // A new auto-increment column must be keyed in the same statement.
+        const keyed = / auto_increment/.test(def) && !op.column.pk ? `, add key ${q(`${t.name}_${op.column.name}_ai`.slice(0, 64))} (${q(op.column.name)})` : '';
+        sql = [`alter table ${tn} add column ${def}${keyed};`];
+        break;
+      }
+      case 'column.alter': fullDef.add(op.to.id); sql = [`alter table ${tn} modify column ${columnDef(ctx, op.to, notes, t)};`]; break;
       case 'column.drop': sql = [`alter table ${tn} drop column ${q(op.column.name)};`]; break;
       case 'table.drop': sql = [`drop table ${tn};`]; break;
       case 'fk.add': {

@@ -1,11 +1,11 @@
 // PostgreSQL rules (also used for Supabase). Lower-case keywords, as in Supabase's style guide.
 
-import { makeQuoter, sqlString, enumOfType, columnsUsingEnum, block } from './common.js';
+import { makeQuoter, sqlString, enumOfType, columnsUsingEnum, block, PG_RESERVED } from './common.js';
 import { enumLabel } from '../model.js';
 import { normalizeType } from '../types.js';
 import { extensionFor } from '../pgtypes.js';
 
-const q = makeQuoter('"');
+const q = makeQuoter('"', '"', PG_RESERVED);
 const qt = (t) => `${q(t.schema || 'public')}.${q(t.name)}`;
 const qe = (e) => `${q(e.schema || 'public')}.${q(e.name)}`;
 
@@ -13,6 +13,32 @@ function typeSql(schema, type) {
   const { enum: e, isArray } = enumOfType(schema, type);
   if (e) return qe(e) + (isArray ? '[]' : '');
   return normalizeType(type);
+}
+
+const SERIAL = { serial: 'integer', bigserial: 'bigint', smallserial: 'smallint' };
+const isSerial = (type) => !!SERIAL[normalizeType(type)];
+/** serial is shorthand that only CREATE and ADD COLUMN understand; ALTER needs the real type. */
+const storageType = (schema, type) => SERIAL[normalizeType(type)] || typeSql(schema, type);
+
+const INTS = /^(smallint|integer|bigint)$/;
+const NUMS = /^(smallint|integer|bigint|numeric|real|double precision|money)(\(|$)/;
+const TEXTS = /^(text|varchar|char|citext|name)(\(|$)/;
+const TIMES = /^(timestamptz|timestamp|date)(\(|$)/;
+
+/**
+ * The USING expression for a type change. Postgres only has direct casts between related
+ * types (numbers, text, dates, json); anything else (bigint → uuid, enum → enum) goes
+ * through text, which works whenever the values themselves fit the new type.
+ */
+function castUsing(ctx, column, from, to, toSql) {
+  const a = normalizeType(from);
+  const b = normalizeType(to);
+  const arr = (t) => /\[\]$/.test(t);
+  const viaText = enumOfType(ctx.prev, from).enum || enumOfType(ctx.next, to).enum || arr(a) !== arr(b)
+    || !((NUMS.test(a) && NUMS.test(b)) || TEXTS.test(a) || TEXTS.test(b) || (TIMES.test(a) && TIMES.test(b))
+      || (/^jsonb?$/.test(a) && /^jsonb?$/.test(b)) || a.replace(/\(.*$/, '') === b.replace(/\(.*$/, ''));
+  if (!viaText) return `${q(column)}::${toSql}`;
+  return arr(b) && arr(a) ? `${q(column)}::text[]::${toSql}` : `${q(column)}::text::${toSql}`;
 }
 
 function columnDef(schema, c) {
@@ -39,18 +65,36 @@ export function createTableSql(schema, t) {
   return `create table ${qt(t)} (\n${lines.join(',\n')}\n);`;
 }
 
-/** Rebuild an enum without some values: Postgres can't drop a value in place. */
+/**
+ * Rebuild an enum without some values: Postgres can't drop a value in place. It runs before
+ * renames, so tables and columns are addressed by their previous names. Columns keep the
+ * default they have now; a default that changes in this version is set later by its own
+ * statement, never the old one re-applied.
+ */
 function recreateEnum(ctx, e) {
   const label = qe(e);
-  const old = `${q(e.schema || 'public')}.${q(`${e.name}__old`)}`;
-  const users = columnsUsingEnum(ctx.prev, ctx.prev.enums.find((x) => x.id === e.id) || e);
-  const sql = [`alter type ${label} rename to ${q(`${e.name}__old`)};`,
+  const oldName = `${e.name}__old`.slice(0, 63);
+  const old = `${q(e.schema || 'public')}.${q(oldName)}`;
+  const prevEnum = ctx.prev.enums.find((x) => x.id === e.id) || e;
+  const nextUsers = new Set(columnsUsingEnum(ctx.next, e).map((u) => u.column.id));
+  // enum.rename has already run, so the type has its new name here.
+  const sql = [`alter type ${qe(e)} rename to ${q(oldName)};`,
     `create type ${label} as enum (${e.values.map(sqlString).join(', ')});`];
-  for (const { table, column } of users) {
-    const arr = /\[\]$/.test(normalizeType(column.type)) ? '[]' : '';
-    if (column.default) sql.push(`alter table ${qt(table)} alter column ${q(column.name)} drop default;`);
-    sql.push(`alter table ${qt(table)} alter column ${q(column.name)} type ${label}${arr} using ${q(column.name)}::text${arr}::${label}${arr};`);
-    if (column.default) sql.push(`alter table ${qt(table)} alter column ${q(column.name)} set default ${column.default};`);
+  for (const { table, column } of columnsUsingEnum(ctx.prev, prevEnum)) {
+    const nt = ctx.next.tables.find((x) => x.id === table.id);
+    const nc = nt?.columns.find((x) => x.id === column.id);
+    if (!nc) continue; // dropped earlier in this file
+    const arr = /\[\]\s*$/.test(column.type) ? '[]' : '';
+    const a = `alter table ${qt(table)} alter column ${q(column.name)}`;
+    const had = String(column.default ?? '').trim();
+    if (had) sql.push(`${a} drop default;`);
+    if (nextUsers.has(column.id)) {
+      sql.push(`${a} type ${label}${arr} using ${q(column.name)}::text${arr}::${label}${arr};`);
+      if (had && had === String(nc.default ?? '').trim()) sql.push(`${a} set default ${had};`);
+    } else {
+      // Moving off this enum later in the file: hold the values as text until then.
+      sql.push(`${a} type text${arr} using ${q(column.name)}::text${arr};`);
+    }
   }
   sql.push(`drop type ${old};`);
   return sql;
@@ -62,20 +106,40 @@ function alterColumn(ctx, op) {
   const sql = [];
   const hadDefault = String(p.default ?? '').trim();
   const wantDefault = String(c.default ?? '').trim();
-  if (changes.identity && p.identity && !c.identity) sql.push(`${a} drop identity;`);
+  const toSerial = isSerial(c.type) && !isSerial(p.type);
+  const fromSerial = isSerial(p.type) && !isSerial(c.type);
+  const intType = INTS.test(storageType(ctx.next, c.type));
+  // Identity only lives on integer columns: drop it before the type moves away.
+  if (p.identity && (!c.identity || (changes.type && !intType))) sql.push(`${a} drop identity if exists;`);
   if (changes.type) {
-    if (hadDefault) sql.push(`${a} drop default;`);
-    const ty = typeSql(ctx.next, c.type);
-    sql.push(`${a} type ${ty} using ${q(c.name)}::${ty};`);
-    if (wantDefault && !c.identity) sql.push(`${a} set default ${wantDefault};`);
+    if (hadDefault || fromSerial) sql.push(`${a} drop default;`);
+    const ty = storageType(ctx.next, c.type);
+    // integer → serial keeps the storage type; everything else (also an enum replaced by a
+    // new enum of the same name) needs the ALTER.
+    const sameStorage = ty === storageType(ctx.prev, p.type) && !enumOfType(ctx.prev, p.type).enum && !enumOfType(ctx.next, c.type).enum;
+    if (!sameStorage) sql.push(`${a} type ${ty} using ${castUsing(ctx, c.name, p.type, c.type, ty)};`);
+    if (toSerial) {
+      const seq = `${t.name}_${c.name}_seq`.slice(0, 63);
+      const qs = `${q(t.schema || 'public')}.${q(seq)}`;
+      sql.push(`create sequence if not exists ${qs} as ${ty} owned by ${qt(t)}.${q(c.name)};`,
+        `${a} set default nextval(${sqlString(qs)});`,
+        `select setval(${sqlString(qs)}, coalesce((select max(${q(c.name)}) from ${qt(t)}), 0) + 1, false);`);
+      if (!changes.nullable && c.nullable) sql.push(`${a} set not null;`);
+    } else if (wantDefault && !c.identity) sql.push(`${a} set default ${wantDefault};`);
   } else if (changes.default) {
     sql.push(wantDefault ? `${a} set default ${wantDefault};` : `${a} drop default;`);
   }
   if (changes.nullable) sql.push(`${a} ${c.nullable ? 'drop' : 'set'} not null;`);
-  if (changes.identity && c.identity) {
-    sql.push(p.identity ? `${a} set generated ${c.identity};` : `${a} add generated ${c.identity} as identity;`);
+  if (c.identity && intType && (changes.identity || (changes.type && p.identity))) {
+    if (p.identity && !changes.type) sql.push(`${a} set generated ${c.identity};`);
+    else if (!(p.identity && intType && changes.type && !changes.identity)) {
+      // An identity column must be NOT NULL first, and can't keep another default.
+      sql.push(`${a} set not null;`);
+      if (wantDefault || hadDefault) sql.push(`${a} drop default;`);
+      sql.push(`${a} add generated ${c.identity} as identity;`);
+    }
   }
-  return sql;
+  return [...new Set(sql)];
 }
 
 function renderOp(op, ctx, seen) {
@@ -91,7 +155,8 @@ function renderOp(op, ctx, seen) {
       const pos = op.after ? ` after ${sqlString(op.after)}` : op.before ? ` before ${sqlString(op.before)}` : '';
       return [`alter type ${qe(op.enum)} add value if not exists ${sqlString(op.value)}${pos};`];
     }
-    case 'enum.removeValue':
+    case 'enum.renameValue': return [`alter type ${qe(op.enum)} rename value ${sqlString(op.from)} to ${sqlString(op.to)};`];
+    case 'enum.removeValue': case 'enum.reorder':
       if (seen.has(op.enum.id)) return [];
       seen.add(op.enum.id);
       return recreateEnum(ctx, op.enum);
@@ -139,11 +204,21 @@ function renderOp(op, ctx, seen) {
 function render(ops, ctx) {
   const seen = new Set();
   const blocks = [];
-  for (const op of ops) {
+  // Text of everything this file sets as a default or check, to spot a new enum value that
+  // is used in the same file.
+  const used = ops.flatMap((o) => (o.op === 'table.create' ? o.table.columns.map((c) => c.default).concat((o.table.checks || []).map((k) => k.expr))
+    : o.op === 'column.add' ? [o.column.default] : o.op === 'column.alter' ? [o.to.default] : o.op === 'check.add' ? [o.check.expr] : [])).join('\n');
+  for (const op0 of ops) {
+    let op = op0;
     const sql = renderOp(op, ctx, seen);
     const notes = [];
     if (op.op === 'enum.removeValue' && sql.length) notes.push(`Rows that still use '${op.value}' make this fail. Update them first.`);
-    if (sql.length || notes.length) blocks.push(block(op, sql, notes));
+    if (op.op === 'enum.addValue' && used.includes(sqlString(op.value))) {
+      op = { ...op, severity: 'caution' };
+      notes.push(`This file also uses '${op.value}'. Postgres can't use a new enum value in the transaction that adds it, and Supabase runs each file in one transaction: save this value in a version of its own first.`);
+    }
+    // A new enum value can't be used in the transaction that adds it.
+    if (sql.length || notes.length) blocks.push({ ...block(op, sql, notes), outside: op.op === 'enum.addValue' });
   }
   // Extension types (vector, citext, PostGIS…) and default functions (uuid_generate_v4…)
   // need their extension before first use.
@@ -160,6 +235,15 @@ function render(ops, ctx) {
   }
   const preamble = [...exts].sort(([a], [b]) => a.localeCompare(b)).map(([e, why]) => `-- ${e} provides ${why} used below
 create extension if not exists ${/^[a-z_]+$/.test(e) ? e : `"${e}"`};`);
+  // Tables and enums in a schema other than public need that schema to exist.
+  const had = new Set([...ctx.prev.tables.filter((t) => !t.external), ...ctx.prev.enums].map((x) => x.schema || 'public'));
+  const need = new Set();
+  for (const op of ops) {
+    const x = op.op === 'table.create' ? op.table : op.op === 'enum.create' ? op.enum : (op.op === 'table.rename' || op.op === 'enum.rename') ? op.to : null;
+    const sch = x?.schema || 'public';
+    if (x && sch !== 'public' && !had.has(sch)) need.add(sch);
+  }
+  for (const sch of [...need].sort()) preamble.push(`create schema if not exists ${q(sch)};`);
   return { blocks, preamble, postamble: [] };
 }
 

@@ -16,7 +16,7 @@
   --line-strong: #3d3d3d;
   --text: #ededed;
   --text-2: #a1a1a1;
-  --text-3: #707070;
+  --text-3: #8f8f8f; /* 5.3:1 on cards, 5.8:1 on the canvas */
   --accent: #3ecf8e;
   --accent-strong: #4fe3a2;
   --accent-soft: rgba(62, 207, 142, 0.14);
@@ -67,11 +67,11 @@
   --line-strong: #cfd4dc;
   --text: #0f1419;
   --text-2: #475161;
-  --text-3: #7d8695;
-  --accent: #16a46d;
-  --accent-strong: #0e8a59;
-  --accent-soft: rgba(22, 164, 109, 0.10);
-  --brand-bg: #16a46d; --brand-border: #0e8a59; --brand-hover: #12945f;
+  --text-3: #66707f; /* 5.0:1 on white */
+  --accent: #0c8052; /* 5.0:1 on white */
+  --accent-strong: #0a6f47;
+  --accent-soft: rgba(12, 128, 82, 0.10);
+  --brand-bg: #0c8052; --brand-border: #0a6f47; --brand-hover: #0a6f47;
   --accent-ink: #ffffff;
   --edge: #98a1b0;
   --t-id: #b45309;
@@ -106,11 +106,11 @@
     --line-strong: #cfd4dc;
     --text: #0f1419;
     --text-2: #475161;
-    --text-3: #7d8695;
-    --accent: #16a46d;
-    --accent-strong: #0e8a59;
-    --accent-soft: rgba(22, 164, 109, 0.10);
-  --brand-bg: #16a46d; --brand-border: #0e8a59; --brand-hover: #12945f;
+    --text-3: #66707f; /* 5.0:1 on white */
+    --accent: #0c8052; /* 5.0:1 on white */
+    --accent-strong: #0a6f47;
+    --accent-soft: rgba(12, 128, 82, 0.10);
+  --brand-bg: #0c8052; --brand-border: #0a6f47; --brand-hover: #0a6f47;
     --accent-ink: #ffffff;
     --edge: #98a1b0;
     --t-id: #b45309;

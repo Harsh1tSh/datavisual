@@ -1,8 +1,8 @@
 // Inspector: edit the selected table. With nothing selected, shows the project overview.
 
 import { S, edit, select, emit } from '../state.js';
-import { h, fill, icon, openMenu } from '../dom.js';
-import { newColumn, newIndex, newCheck, removeTable, removeColumn, tableLabel, enumLabel } from '../../core/model.js';
+import { h, fill, icon, openMenu, toast } from '../dom.js';
+import { newColumn, newIndex, newCheck, removeTable, removeColumn, tableLabel, enumLabel, alsoRemoved } from '../../core/model.js';
 import { ALL_TYPES } from '../../core/types.js';
 import { TABLE_COLORS } from '../render-svg.js';
 import { PRESETS, addPreset, refType, duplicateTable } from '../actions.js';
@@ -93,7 +93,15 @@ function columnEditor(t, c, i, { upd, struct, pg }) {
   if (!open) return box;
 
   const targets = [];
-  for (const o of S.project.draft.tables) for (const oc of o.columns) if (oc.pk || oc.unique) targets.push({ t: o, c: oc });
+  // Only whole keys can be pointed at: a column that is the entire primary key, or unique on
+  // its own. Half of a two-column key is not offered (the database would refuse it).
+  for (const o of S.project.draft.tables) {
+    const pkCount = o.columns.filter((x) => x.pk).length;
+    for (const oc of o.columns) {
+      const uniqueIx = o.indexes.some((i) => i.unique && !i.where && i.columnIds.length === 1 && i.columnIds[0] === oc.id);
+      if ((oc.pk && pkCount === 1) || oc.unique || uniqueIx || (c.fk?.tableId === o.id && c.fk?.columnId === oc.id)) targets.push({ t: o, c: oc });
+    }
+  }
   const fkVal = c.fk ? `${c.fk.tableId}|${c.fk.columnId}` : '';
 
   box.append(h('div', { class: 'col-detail' },
@@ -108,6 +116,9 @@ function columnEditor(t, c, i, { upd, struct, pg }) {
         const [tid, cid] = e.target.value.split('|');
         const target = targets.find((x) => x.t.id === tid && x.c.id === cid);
         col.fk = { tableId: tid, columnId: cid, onDelete: col.fk?.onDelete || 'no action', onUpdate: 'no action', name: col.fk?.name ?? null };
+        // The old identity or default belonged to the old type.
+        if (col.type !== refType(target.c)) col.default = '';
+        col.identity = '';
         col.type = refType(target.c);
       }) },
         h('option', { value: '' }, 'nothing'),
@@ -119,7 +130,13 @@ function columnEditor(t, c, i, { upd, struct, pg }) {
     h('div', { class: 'add-row' },
       h('button', { class: 'btn sm ghost', disabled: i === 0, onClick: () => struct((x) => { x.columns.splice(i - 1, 0, x.columns.splice(i, 1)[0]); }) }, 'Move up'),
       h('button', { class: 'btn sm ghost', disabled: i === t.columns.length - 1, onClick: () => struct((x) => { x.columns.splice(i + 1, 0, x.columns.splice(i, 1)[0]); }) }, 'Move down'),
-      h('button', { class: 'btn sm danger', html: `${icon('trash')}Remove`, onClick: () => { openCols.delete(c.id); edit((d) => removeColumn(d, t.id, c.id)); } }))));
+      h('button', { class: 'btn sm danger', html: `${icon('trash')}Remove`, onClick: () => {
+        openCols.delete(c.id);
+        let gone = { indexes: [], checks: [] };
+        edit((d) => { gone = removeColumn(d, t.id, c.id); });
+        const more = alsoRemoved(gone);
+        if (more) toast(`Removed ${t.name}.${c.name}.${more} Ctrl+Z brings them back.`, { timeout: 8000 });
+      } }))));
   return box;
 }
 

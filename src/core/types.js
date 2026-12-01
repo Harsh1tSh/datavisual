@@ -30,7 +30,19 @@ const ALIASES = [
 ];
 
 /** Canonical spelling of a type: lower case, single spaces, short aliases. */
+const known = new Map(); // the same few type names are normalised thousands of times per diff
 export function normalizeType(raw) {
+  const key = String(raw ?? '');
+  let hit = known.get(key);
+  if (hit === undefined) {
+    hit = normalizeTypeUncached(key);
+    if (known.size > 5000) known.clear();
+    known.set(key, hit);
+  }
+  return hit;
+}
+
+function normalizeTypeUncached(raw) {
   let t = String(raw || '').trim().replace(/\s+/g, ' ');
   let arr = '';
   while (t.endsWith('[]')) { arr += '[]'; t = t.slice(0, -2).trim(); }

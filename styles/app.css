@@ -413,3 +413,25 @@
 .type-btn { text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-now { padding: 7px 12px; font: 11.5px var(--font); color: var(--text-3); border-bottom: 1px solid var(--line); }
 .tp-now b { color: var(--text); font-weight: 500; }
+
+/* ---- touch, phones and readability ------------------------------------------------ */
+/* The hint inside the green button sits on green: a light colour keeps it readable. */
+.empty-actions .btn.primary small { color: rgba(255, 255, 255, 0.86); }
+.more-btn { display: none; }
+@media (max-width: 860px) {
+  .more-btn.show-sm { display: inline-flex; }
+  /* Finger-sized targets: 44 px, as phone guidelines ask. */
+  .topbar .btn, .topbar .btn.icon, .float .btn, .float .btn.sm, .float .btn.sm.icon, .rail-tab, .rail-tabs .btn,
+  .dialog .btn, .dialog-head .btn.icon, .menu button, .pcard-menu, .toast .btn, .seg button { min-height: 44px; min-width: 44px; }
+  .menu button { padding-top: 10px; padding-bottom: 10px; }
+  .canvas-wrap .top-row { top: 76px; } /* below the 54 px zoom controls at top: 12px */
+}
+/* A phone on its side has little height: the canvas controls share one row at the top. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .float.bl { top: 8px; bottom: auto; left: 8px; }
+  .top-row { top: 8px; left: auto; right: 8px; flex-wrap: nowrap; justify-content: flex-end; max-width: 55%; }
+  .focus-bar .faint { display: none; }
+  .topbar .btn, .float .btn, .float .btn.sm, .float .btn.sm.icon, .seg button { min-height: 40px; min-width: 40px; }
+  .rail { height: 72%; }
+}
+.canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

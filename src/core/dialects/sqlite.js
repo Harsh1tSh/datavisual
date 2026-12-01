@@ -2,11 +2,14 @@
 // simple columns and manage indexes in place. Anything else is done with the documented
 // table rebuild: create new → copy → drop old → rename (sqlite.org/lang_altertable.html §7).
 
-import { makeQuoter, sqlString, enumOfType, columnsUsingEnum, literalOf, knownDefault, block } from './common.js';
+import { makeQuoter, sqlString, enumOfType, columnsUsingEnum, literalOf, knownDefault, block, SQLITE_RESERVED } from './common.js';
 import { normalizeType } from '../types.js';
 
-const q = makeQuoter('"');
-const EARLY = new Set(['enum.create', 'enum.rename', 'enum.addValue', 'enum.removeValue', 'fk.drop', 'check.drop', 'index.drop', 'table.rename', 'column.rename', 'table.create']);
+const q = makeQuoter('"', '"', SQLITE_RESERVED);
+// Ops that run before any table is rebuilt: drops, renames and new tables. A rebuild copies
+// rows by the columns' new names, so it must come after the renames.
+const EARLY = new Set(['enum.create', 'enum.rename', 'enum.addValue', 'fk.drop', 'check.drop', 'index.drop', 'key.drop',
+  'column.drop', 'table.drop', 'enum.renameValue', 'enum.removeValue', 'table.rename', 'column.rename', 'table.create']);
 
 function mapType(schema, c, notes) {
   const { enum: e, isArray } = enumOfType(schema, c.type);
@@ -91,6 +94,9 @@ export function createTableSql(schema, t, name, notes) {
 }
 
 /** SQLite has partial indexes but no index methods (gin, gist…). '' when it can't be written. */
+/** Was this index ever created in SQLite? Postgres-only partial indexes are left out. */
+const writable = (i) => !i.where || !!sqliteExpr(i.where);
+
 const indexSql = (t, i, notes = []) => {
   const cols = i.columnIds.map((id) => t.columns.find((c) => c.id === id)).filter(Boolean);
   if (i.using) notes.push(`index ${i.name}: SQLite has no ${i.using} indexes, so it is a plain index here.`);
@@ -108,7 +114,9 @@ function tablesToRebuild(ops, ctx, created, dropped) {
     switch (op.op) {
       case 'column.alter': case 'key.drop': case 'key.add': case 'check.add': case 'check.drop':
         if (live(t)) ids.add(t.id); break;
-      case 'fk.add': case 'fk.drop': if (live(t)) ids.add(t.id); break;
+      // Keys to external tables (auth.users) are never written in SQLite.
+      case 'fk.add': if (live(t) && !op.ref?.external) ids.add(t.id); break;
+      case 'fk.drop': if (live(t) && !op.refExternal) ids.add(t.id); break;
       case 'index.drop': if (op.index.constraint && live(t)) ids.add(t.id); break;
       case 'column.add': {
         const c = op.column;
@@ -124,7 +132,7 @@ function tablesToRebuild(ops, ctx, created, dropped) {
         if (c.pk || c.unique || c.fk || inCheck || pt?.indexes.some((i) => i.columnIds.includes(c.id))) ids.add(t.id);
         break;
       }
-      case 'enum.addValue': case 'enum.removeValue':
+      case 'enum.addValue': case 'enum.removeValue': case 'enum.renameValue':
         for (const u of columnsUsingEnum(ctx.next, op.enum)) if (live(u.table)) ids.add(u.table.id);
         break;
       default:
@@ -140,9 +148,16 @@ function rebuildBlock(ctx, id) {
   const tmp = `_dv_new_${nt.name}`;
   const kept = nt.columns.filter((c) => pt.columns.some((p) => p.id === c.id));
   const cols = kept.map((c) => q(c.name)).join(', ');
+  // Renamed enum values: rows are moved to the new spelling as they are copied.
+  const picks = kept.map((c) => {
+    const e = enumOfType(ctx.next, c.type).enum;
+    const renames = e && (ctx.renames.get(e.id) || []);
+    if (!renames?.length) return q(c.name);
+    return `case ${q(c.name)} ${renames.map((r) => `when ${sqlString(r.from)} then ${sqlString(r.to)}`).join(' ')} else ${q(c.name)} end`;
+  }).join(', ');
   const sql = [
     createTableSql(ctx.next, nt, tmp, notes),
-    `insert into ${q(tmp)} (${cols}) select ${cols} from ${q(nt.name)};`,
+    `insert into ${q(tmp)} (${cols}) select ${picks} from ${q(nt.name)};`,
     `drop table ${q(nt.name)};`,
     `alter table ${q(tmp)} rename to ${q(nt.name)};`,
     ...nt.indexes.map((i) => indexSql(nt, i, notes)).filter(Boolean),
@@ -156,7 +171,10 @@ const NOTE_ONLY = {
   rls: 'SQLite has no row level security; skipped.',
 };
 
-function render(ops, ctx) {
+function render(ops, ctx0) {
+  const renames = new Map();
+  for (const o of ops) if (o.op === 'enum.renameValue') (renames.get(o.enum.id) || renames.set(o.enum.id, []).get(o.enum.id)).push(o);
+  const ctx = { ...ctx0, renames };
   const created = new Set(ops.filter((o) => o.op === 'table.create').map((o) => o.table.id));
   const dropped = new Set(ops.filter((o) => o.op === 'table.drop').map((o) => o.table.id));
   const rebuild = tablesToRebuild(ops, ctx, created, dropped);
@@ -176,7 +194,10 @@ function render(ops, ctx) {
     const notes = [];
     let sql;
     switch (op.op) {
-      case 'index.drop': sql = [`drop index ${q(op.index.name)};`]; break;
+      case 'index.drop':
+        if (!writable(op.index)) continue; // never created here
+        sql = [`drop index ${q(op.index.name)};`];
+        break;
       case 'table.rename':
         sql = op.from.name !== op.to.name ? [`alter table ${q(op.from.name)} rename to ${q(op.to.name)};`] : [];
         if ((op.from.schema || 'public') !== (op.to.schema || 'public')) notes.push('SQLite has no schemas; the schema change is ignored.');

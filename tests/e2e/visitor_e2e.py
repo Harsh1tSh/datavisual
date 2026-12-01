@@ -33,10 +33,28 @@ with sync_playwright() as pw:
     tables_a = a.locator('.cards .card').count()
     toast_b = ' '.join(tb.locator('.toast').all_inner_texts())
     check('the other tab is told the project changed elsewhere', 'another tab' in toast_b, toast_b)
-    tb.bring_to_front(); tb.locator('.toast button', has_text='Reload').click(); tb.wait_for_timeout(1200)
-    check('Reload there shows the newer version', tb.locator('.cards .card').count() == tables_a and tables_a >= 1, (tb.locator('.cards .card').count(), tables_a))
+    tb.bring_to_front(); tb.wait_for_timeout(400)
+    check('an untouched tab shows the newer version by itself', tb.locator('.cards .card').count() == tables_a and tables_a >= 1, (tb.locator('.cards .card').count(), tables_a))
+
+    # Edit in A; the untouched B clicks Projects; A's edits must survive.
+    a.bring_to_front(); a.locator('.topbar button', has_text='Table').first.click(); a.wait_for_timeout(300)
+    a.keyboard.press('Escape'); a.wait_for_timeout(700)
+    tables_a = a.locator('.cards .card').count()
+    tb.bring_to_front(); tb.locator('.crumb a').first.click(); tb.wait_for_timeout(800)
     a.bring_to_front(); a.reload(); a.wait_for_timeout(900)
-    check('…and did not overwrite it with the stale copy', a.locator('.cards .card').count() == tables_a, a.locator('.cards .card').count())
+    check('a stale tab leaving the project never overwrites newer work', a.locator('.cards .card').count() == tables_a and tables_a >= 2, (a.locator('.cards .card').count(), tables_a))
+
+    # Both tabs edit: the second save is refused, and its edits can be kept as a copy.
+    tb.goto(url); tb.wait_for_timeout(800)
+    tb.bring_to_front()
+    # Both edit inside the 350 ms before either saves, so neither has seen the other's save.
+    a.locator('.topbar button', has_text='Table').first.click()
+    tb.locator('.topbar button', has_text='Table').first.click()
+    a.keyboard.press('Escape'); tb.keyboard.press('Escape'); tb.wait_for_timeout(1200)
+    toast_b = ' '.join(tb.locator('.toast').all_inner_texts())
+    check('when both tabs edit, the older tab is told its edits were not saved over the newer ones', 'Keep mine as a copy' in toast_b, toast_b)
+    a.bring_to_front(); a.reload(); a.wait_for_timeout(900)
+    check('…and the newer tab’s work is intact', a.locator('.cards .card').count() == tables_a + 1, (a.locator('.cards .card').count(), tables_a + 1))
     ctx.close()
 
     # ---- 2. Storage blocked -------------------------------------------------------------

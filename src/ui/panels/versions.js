@@ -2,8 +2,8 @@
 
 import { S, edit, emit, currentPlan } from '../state.js';
 import { h, fill, icon, highlightSql, copy, download, toast, timeAgo } from '../dom.js';
-import { DIALECTS, fileName, schemaFile } from '../../core/sqlgen.js';
-import { migrationsZip } from '../../core/project.js';
+import { DIALECTS, schemaFile } from '../../core/sqlgen.js';
+import { migrationsZip, versionFileName } from '../../core/project.js';
 import { schemaMarkdown } from '../../core/context.js';
 import { clone } from '../../core/model.js';
 import { summarize } from '../../core/import/report.js';
@@ -44,7 +44,7 @@ export function renderVersions(body, ctx) {
   versions.forEach((v, i) => {
     const open = v.id === openId;
     const f = v.files[db];
-    const fn = fileName(v, p.settings.fileNaming);
+    const fn = versionFileName(p, v);
     const rep = v.report ? summarize(v.report.skipped) : null;
     // Warnings describe a generated file. Your own imported file is shown as written, so
     // they don't apply to it.

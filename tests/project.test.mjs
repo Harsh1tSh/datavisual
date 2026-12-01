@@ -135,3 +135,78 @@ test('a growing table pushes the tables below it down instead of covering them',
   assert.ok(c.y >= b.y + cardSize(b).h, 'c moved below b (cascade)');
   assert.equal(side.y, 100, 'tables beside it are left alone');
 });
+
+// ---- imports, backups, file names, External, comments ------------------------------------
+
+test('import into a design: a link to a table the design already has points at the design’s copy', async () => {
+  const { mergeSchema, emptySchema: empty } = await import('../src/core/model.js');
+  const { parseSql } = await import('../src/core/import/ddl.js');
+  const draft = parseSql('create table users(id bigint primary key);').schema;
+  const incoming = parseSql('create table users(id bigint primary key);\ncreate table posts(id bigint primary key, user_id bigint references users(id));').schema;
+  const r = mergeSchema(draft, incoming);
+  assert.equal(r.tables.length, 1);
+  assert.equal(r.kept, 1);
+  const posts = draft.tables.find((t) => t.name === 'posts');
+  const users = draft.tables.find((t) => t.name === 'users');
+  assert.equal(posts.columns[1].fk.tableId, users.id);
+  assert.equal(posts.columns[1].fk.columnId, users.columns[0].id);
+  assert.match(migrationFile(empty(), draft, 'postgres').text, /references public\.users \(id\)/);
+});
+
+test('a link whose target is gone is left out of the SQL instead of crashing it', () => {
+  const s = clone(shopV1());
+  s.tables.find((t) => t.name === 'orders').columns[1].fk.tableId = 't_missing';
+  for (const d of ['postgres', 'mysql', 'sqlite']) assert.doesNotThrow(() => migrationFile(emptySchema(), s, d));
+});
+
+test('damaged backups are refused with a reason; good parts are filled in', () => {
+  const wrap = (project) => JSON.stringify({ format: 'datavisual', formatVersion: 1, project: { name: 'x', versions: [], ...project } });
+  for (const draft of [{}, { tables: null }, { tables: [{ id: 't_1', name: 'a' }] }, { tables: [{ id: 't_1', name: 'a', columns: [{ id: 'c_1' }] }] }]) {
+    assert.throws(() => restoreBackup(wrap({ draft })), /Damaged backup/);
+  }
+  assert.throws(() => restoreBackup(wrap({ draft: { tables: [] }, versions: [{ n: 1, name: 'v', createdAt: '2026-01-01T00:00:00Z' }] })), /Damaged backup/);
+  const p = restoreBackup(wrap({ draft: { tables: [{ id: 't_1', name: 'a', columns: [{ id: 'c_1', name: 'id', type: 'bigint' }] }] }, settings: { dialect: 'oracle' } }));
+  assert.equal(p.settings.dialect, 'supabase');
+  assert.deepEqual(p.draft.tables[0].indexes, []);
+});
+
+test('file names: no folders from a backup, numbers continue after imports, plain names never repeat', async () => {
+  const { safeFileName } = await import('../src/core/project.js');
+  assert.equal(safeFileName('../../../.bashrc'), 'bashrc');
+  assert.equal(safeFileName(['a', '..', 'b.sql'].join(String.fromCharCode(92))), 'b.sql'); // a\..\b.sql
+  const p = newProject('n');
+  p.settings.fileNaming = 'numbered';
+  p.versions = [{ n: 1, name: 'a', originalName: '0001_a.sql' }, { n: 2, name: 'b', originalName: '0007_b.sql' }, { n: 3, name: 'c', createdAt: '2026-01-01T00:00:00Z' }];
+  assert.equal(versionFileName(p, p.versions[2]), '0008_c.sql');
+  p.settings.fileNaming = 'plain';
+  p.versions = [{ n: 1, name: 'update' }, { n: 2, name: 'update' }];
+  assert.deepEqual(p.versions.map((v) => versionFileName(p, v)), ['update.sql', 'update_2.sql']);
+  const { slug } = await import('../src/core/sqlgen.js');
+  assert.equal(slug('добавить заказы'), 'добавить_заказы');
+});
+
+test('ticking External never drops the table', () => {
+  const s1 = withNames(shopV1());
+  const s2 = clone(s1);
+  s2.tables.find((t) => t.name === 'orders').external = true;
+  for (const d of ['postgres', 'mysql', 'sqlite']) {
+    const sql = migrationFile(s1, s2, d).text;
+    assert.ok(!/drop table/i.test(sql), `${d}: ${sql}`);
+    assert.match(sql, /orders is now external/);
+  }
+});
+
+test('names with line breaks stay inside their comment', () => {
+  const s = clone(shopV1());
+  s.tables[1].name = 'x\ndrop table victim; --';
+  s.enums[0].values.push('a\r\ndrop table victim; --');
+  for (const d of ['postgres', 'supabase', 'mysql', 'sqlite']) {
+    const sql = migrationFile(emptySchema(), s, d, { title: 'v1\ndrop table t', project: 'p\ndrop table t' }).text;
+    // Each description stays whole on its comment line. (The name itself may span lines inside
+    // its quotes, which is harmless: tests/pg/scenarios.test.mjs runs such a file for real.)
+    const comments = sql.split('\n').filter((l) => l.startsWith('-- '));
+    assert.ok(comments.some((l) => /Create table x drop table victim; --/.test(l)), `${d}: ${comments.join('\n')}`);
+    assert.ok(comments.some((l) => /v1 drop table t/.test(l)) && comments.some((l) => /project: p drop table t/.test(l)), d);
+    assert.ok(!sql.split('\n').some((l) => /^drop table t\b/.test(l)), d);
+  }
+});

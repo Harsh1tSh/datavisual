@@ -3,7 +3,7 @@
 import { S, edit } from './state.js';
 import { h, icon, copy, download, toast, openMenu, highlightSql } from './dom.js';
 import { putProject } from './store.js';
-import { newProject, relations } from '../core/model.js';
+import { newProject, relations, clone, mergeSchema } from '../core/model.js';
 import { summaryLine } from '../core/import/report.js';
 import { applySql, parseSql } from '../core/import/ddl.js';
 import { CATALOG_QUERY, importCatalog } from '../core/import/catalog.js';
@@ -15,17 +15,42 @@ import { schemaFile, DIALECTS } from '../core/sqlgen.js';
 import { exportSvg, exportPng } from './export-image.js';
 import { sampleProject } from './sample.js';
 
+/** True while a dialog is open: canvas shortcuts must not act behind it. */
+export const dialogOpen = () => !!document.querySelector('.scrim');
+
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([type="hidden"]):not([hidden]), select, textarea, [tabindex]:not([tabindex="-1"])';
+
 export function modal({ title, body, foot = [], size = '' }) {
-  const close = () => { scrim.remove(); removeEventListener('keydown', onKey); };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
-  const scrim = h('div', { class: 'scrim', onClick: (e) => { if (e.target === scrim) close(); } },
-    h('div', { class: `dialog ${size}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-      h('div', { class: 'dialog-head' }, h('h2', {}, title), h('button', { class: 'btn ghost icon', 'aria-label': 'Close', html: icon('x'), onClick: () => close() })),
-      h('div', { class: 'dialog-body' }, body),
-      foot.length ? h('div', { class: 'dialog-foot' }, ...foot) : null));
+  const opener = document.activeElement;
+  const close = () => {
+    scrim.remove();
+    removeEventListener('keydown', onKey, true);
+    // After the key that closed it has finished: an Enter still in progress would otherwise
+    // press the button that just got focus and open the dialog again.
+    setTimeout(() => { if (opener?.isConnected && !document.querySelector('.scrim')) opener.focus?.(); }, 0);
+  };
+  // Captured first, so no shortcut behind the dialog ever sees a key while it is open.
+  const onKey = (e) => {
+    if (!scrim.isConnected) return;
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.key === 'Tab') {
+      // Keep focus inside the dialog.
+      const items = [...dialog.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent !== null || x === document.activeElement);
+      if (!items.length) { e.preventDefault(); return; }
+      const first = items[0], last = items[items.length - 1];
+      if (!dialog.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+      else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+  };
+  const dialog = h('div', { class: `dialog ${size}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: '-1' },
+    h('div', { class: 'dialog-head' }, h('h2', {}, title), h('button', { class: 'btn ghost icon', 'aria-label': 'Close', html: icon('x'), onClick: () => close() })),
+    h('div', { class: 'dialog-body' }, body),
+    foot.length ? h('div', { class: 'dialog-foot' }, ...foot) : null);
+  const scrim = h('div', { class: 'scrim', onClick: (e) => { if (e.target === scrim) close(); } }, dialog);
   document.body.append(scrim);
-  addEventListener('keydown', onKey);
-  setTimeout(() => scrim.querySelector('input, textarea, select')?.focus(), 30);
+  addEventListener('keydown', onKey, true);
+  setTimeout(() => (scrim.querySelector('input:not([hidden]), textarea, select') || dialog).focus(), 30);
   return close;
 }
 
@@ -66,22 +91,37 @@ export function openImport(tab = 'sql', { into = false } = {}) {
   };
 
   // Finishing: either merge into the open draft or create a project.
-  async function finishSchema(schema, name, report) {
+  async function finishSchema(schema, name, report, dialect = 'supabase') {
     if (into && S.project) {
-      edit((d) => {
-        const known = new Set(d.tables.map((t) => `${t.schema}.${t.name}`));
-        const fresh = schema.tables.filter((t) => !known.has(`${t.schema}.${t.name}`));
-        autoLayout({ tables: fresh, enums: [] }, { origin: { x: Math.max(80, ...d.tables.map((t) => t.x + 420)), y: 80 } });
-        d.tables.push(...fresh);
-        for (const e of schema.enums) if (!d.enums.some((x) => x.name === e.name && x.schema === e.schema)) d.enums.push(e);
-      });
+      let r;
+      try {
+        // Tables the design already has are kept; links from new tables to them are pointed
+        // at the design's own copy, so nothing is left pointing at a table that isn't there.
+        const merged = { tables: clone(S.project.draft.tables), enums: clone(S.project.draft.enums) };
+        r = mergeSchema(merged, clone(schema));
+        autoLayout({ tables: r.tables, enums: [] }, { origin: { x: Math.max(80, ...S.project.draft.tables.map((t) => t.x + 420)), y: 80 } });
+        edit((d) => { d.tables = merged.tables; d.enums = merged.enums; });
+      } catch (err) { toast(`Couldn't import: ${err.message}`, { timeout: 8000 }); return; }
       close();
-      toast(`Imported ${schema.tables.length} table${schema.tables.length === 1 ? '' : 's'}${report}`);
+      const kept = r.kept ? ` · ${r.kept} already in the design, kept as they are` : '';
+      const lost = r.unlinked.length ? ` · ${r.unlinked.length} link${r.unlinked.length === 1 ? '' : 's'} removed (target not found: ${r.unlinked.slice(0, 3).join(', ')})` : '';
+      toast(`Imported ${r.tables.length} table${r.tables.length === 1 ? '' : 's'}${kept}${lost}${report}`, { timeout: lost ? 10000 : 5000 });
       return;
     }
-    const p = projectFromSchema(name, schema, 'supabase');
+    const p = projectFromSchema(name, schema, dialect);
     await putProject(p); close(); go(p.id);
     toast(`Imported as version 1 (marked as already applied)${report}`);
+  }
+
+  /** ALTER-only SQL pasted into a design changes the design itself. */
+  function applyAlters(text) {
+    const before = JSON.stringify(S.project.draft);
+    const r = applySql(clone(S.project.draft), text);
+    if (JSON.stringify(r.schema) === before) return false;
+    edit((d) => { d.tables = r.schema.tables; d.enums = r.schema.enums; });
+    close();
+    toast(`Applied ${r.applied || 'the'} change${r.applied === 1 ? '' : 's'} to the design${skipNote(r.skipped)}`);
+    return true;
   }
 
   // What wasn't drawn, grouped by why (see core/import/report.js).
@@ -104,14 +144,21 @@ export function openImport(tab = 'sql', { into = false } = {}) {
     const preview = () => {
       if (!ta.value.trim()) { out.textContent = ''; return; }
       const r = parseSql(ta.value);
-      out.textContent = `Reads ${r.schema.tables.filter((t) => !t.external).length} tables, ${r.schema.enums.length} enums.${skipNote(r.skipped, true)}`;
+      const notes = r.notes.length ? ` Not kept: ${r.notes.slice(0, 4).map((n) => n.replace(/^[^:]*: /, '').replace(/ is not kept.*$| not modelled.*$/, '')).join('; ')}${r.notes.length > 4 ? ` and ${r.notes.length - 4} more` : ''}.` : '';
+      out.textContent = `Reads ${r.schema.tables.filter((t) => !t.external).length} tables, ${r.schema.enums.length} enums.${skipNote(r.skipped, true)}${notes}`;
     };
     ta.addEventListener('input', preview);
     pane.replaceChildren(ta, h('div', { class: 'add-row' }, h('button', { class: 'btn sm', html: `${icon('upload')}Open .sql files`, onClick: () => fileIn.click() }), fileIn), out);
     foot.replaceChildren(h('button', { class: 'btn primary', onClick: () => {
       const r = into ? applySql({ tables: [], enums: [] }, ta.value) : parseSql(ta.value);
-      if (!r.schema.tables.length) { toast('No CREATE TABLE statements found in that text.'); return; }
-      finishSchema(r.schema, fileName || 'Imported schema', skipNote(r.skipped));
+      if (!r.schema.tables.length) {
+        if (into && applyAlters(ta.value)) return;
+        toast('No CREATE TABLE statements found in that text, and nothing in it changes this design.');
+        return;
+      }
+      // A MySQL or SQLite dump makes a MySQL or SQLite project, not a Supabase one.
+      const guess = guessDialect([{ name: fileName || 'schema.sql', text: ta.value }]);
+      finishSchema(r.schema, fileName || 'Imported schema', `${skipNote(r.skipped)}${r.notes.length ? ` · ${r.notes.length} feature${r.notes.length === 1 ? '' : 's'} not kept (listed before importing)` : ''}`, guess === 'mysql' || guess === 'sqlite' ? guess : 'supabase');
     } }, into ? 'Add to the design' : 'Create project'));
   }
 

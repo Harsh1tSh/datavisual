@@ -37,7 +37,7 @@ export async function listProjects() {
   if (!db) return [...(memory || new Map()).values()];
   return new Promise((resolve, reject) => {
     const req = db.transaction(STORE).objectStore(STORE).getAll();
-    req.onsuccess = () => resolve(req.result.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+    req.onsuccess = () => resolve(req.result.sort((a, b) => String(b?.updatedAt ?? '').localeCompare(String(a?.updatedAt ?? ''))));
     req.onerror = () => reject(req.error);
   });
 }
@@ -54,6 +54,41 @@ export async function getProject(id) {
 
 export function putProject(p) {
   return tx('readwrite', (s) => (s ? s.put(JSON.parse(JSON.stringify(p))) : memory.set(p.id, JSON.parse(JSON.stringify(p)))));
+}
+
+/**
+ * Save p only if the stored copy is still the revision this tab loaded (`baseRev`), in one
+ * transaction so two tabs can't both pass the check. Resolves to the new revision, or to
+ * { stale: storedRev } when another tab saved a newer copy first (nothing is written).
+ */
+export async function putProjectIfCurrent(p, baseRev) {
+  const write = (stored) => {
+    const cur = stored?.rev || 0;
+    if (stored && cur > baseRev) return { stale: cur };
+    p.rev = cur + 1;
+    return { rev: p.rev, copy: JSON.parse(JSON.stringify(p)) };
+  };
+  const db = await open();
+  if (!db) {
+    memory ||= new Map();
+    const r = write(memory.get(p.id));
+    if (r.copy) memory.set(p.id, r.copy);
+    return r.stale ? { stale: r.stale } : r.rev;
+  }
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(STORE, 'readwrite');
+    const st = t.objectStore(STORE);
+    let out;
+    const req = st.get(p.id);
+    req.onsuccess = () => {
+      const r = write(req.result);
+      if (r.copy) st.put(r.copy);
+      out = r.stale ? { stale: r.stale } : r.rev;
+    };
+    t.oncomplete = () => resolve(out);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  });
 }
 
 export function deleteProject(id) {

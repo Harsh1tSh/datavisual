@@ -2,7 +2,7 @@
 // plain copies (browsers refuse to serve a redirected response to a navigation), and
 // navigations go network-first, falling back to the cached "./".
 
-const VERSION = 'dv-1.5.0';
+const VERSION = 'dv-1.6.0';
 const ASSETS = [
   './',
   './manifest.webmanifest',
@@ -23,6 +23,8 @@ const ASSETS = [
   './src/core/dialects/postgres.js',
   './src/core/dialects/sqlite.js',
   './src/core/diff.js',
+  './src/core/diff-enums.js',
+  './src/core/diff-order.js',
   './src/core/geometry.js',
   './src/core/import/alter.js',
   './src/core/import/catalog.js',
@@ -53,6 +55,7 @@ const ASSETS = [
   './src/ui/dialogs.js',
   './src/ui/dom.js',
   './src/ui/editor.js',
+  './src/ui/keynav.js',
   './src/ui/export-image.js',
   './src/ui/home.js',
   './src/ui/link-hint.js',

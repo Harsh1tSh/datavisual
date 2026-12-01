@@ -81,7 +81,11 @@ export function alterTableAction(cur, ctx, t, h) {
     let name = null;
     if (cur.accept('constraint')) name = cur.ident();
     // Postgres refuses a second constraint with the same name; a guarded DO block skips it.
-    if (name && findConstraint(t, name)) {
+    // A foreign key or check may share its name with a plain index (MySQL dumps do this):
+    // neither creates an index, so nothing clashes.
+    const clash = name && findConstraint(t, name);
+    const sharesIndexName = clash?.kind === 'index' && !clash.index.constraint && (cur.at('foreign') || cur.at('check'));
+    if (clash && !sharesIndexName) {
       if (!ctx.guarded) ctx.notes.push(`${t.name}: constraint ${name} already exists; not added again.`);
       cur.captureUntil([]); return;
     }
@@ -118,6 +122,9 @@ export function alterTableAction(cur, ctx, t, h) {
     return;
   }
   if (cur.accept('rename')) {
+    // Postgres named the keys and indexes after the old names, and keeps those names after a
+    // rename: settle them now, so later drops use the names the database really has.
+    if (!cur.at('constraint') && !cur.at('index') && !cur.at('key')) h.settleNames(ctx.schema);
     if (cur.accept('to') || cur.accept('as')) { t.name = cur.qname().name; return; }
     if (cur.accept('constraint')) { const a = cur.ident(); cur.expect('to'); renameConstraint(t, a, cur.ident()); return; }
     if (cur.accept('index') || cur.accept('key')) { const a = cur.ident(); cur.expect('to'); renameConstraint(t, a, cur.ident()); return; }
